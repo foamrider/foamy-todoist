@@ -1317,6 +1317,7 @@ ShellRoot {
     });
   }
   property bool unseenChecked: false
+  property bool signedOutAddChecked: false
   // Calls `then` once `item`'s window has drawn a frame (layouts done).
   function afterFrame(item, then) {
     var window = item.Window.window;
@@ -2449,7 +2450,7 @@ ShellRoot {
     case 103: return [function() { return store.current !== null && store.current.command === "token-clear" && shell.held("token-clear"); }, 15000, "the old sync's reply came, the sign-out is held"];
     case 104: return [function() { return store.account === "signed_out" && !store.busy; }, 15000, "signed out"];
     case 105: return [function() { return store.signedIn && store.loaded && !store.busy; }, 15000, "signed in again after the sign-out"];
-    case 106: return [function() { return store.account === "signed_out" && !store.busy; }, 15000, "a SIGNED_OUT reply signed out"];
+    case 106: return [function() { return shell.signedOutAddChecked && store.account === "signed_out" && !store.busy && !one.popup.visible; }, 20000, "a SIGNED_OUT reply signed out"];
     case 107: return [function() { var v = one.popup.bodyItem; return one.opened && v && v.active; }, 10000, "the popup while signed out elsewhere"];
     case 108: return [function() { return store.account === "error" && !store.busy && shell.calls("status").length === shell.callsBefore + 2; }, 15000, "Retry checked the account again, which refused the stored value"];
     case 109: return [function() { return store.account === "signed_out" && !store.busy && !store.tokenBusy; }, 15000, "signed out from the account error"];
@@ -2812,21 +2813,35 @@ ShellRoot {
       if (!check(!view.searching && view.adding && view.fieldFocused && view.field.text === "parcelzz" && view.field.cursorPosition === 8, "Add as a task: the query in the add field (" + JSON.stringify(view.field.text) + ")")) return;
       view.field.text = "";
       view.closeField();
-      // The field's × leaves search.
-      view.startSearch();
+      // Esc from Quick Add sets byKeys (the accent border on +), even when
+      // opened after pointer hover; the field's × clears byKeys.
+      var addBtn = shell.find(view.band, "addAction");
+      var searchBtn = shell.find(view.band, "searchAction");
+      view.cursor.hover(view.firstRowStop);
+      view.cursor.emitTextKey(view, "a");
+      ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1);
+      if (!check(!view.fieldOpen && view.cursor.index === view.addStop && view.cursor.byKeys && addBtn.border.width === 1, "Esc from Quick Add sets the keys' cursor border on + (" + JSON.stringify([view.cursor.index, view.cursor.byKeys, addBtn.border.width]) + ")")) return;
+      view.activate(true);
+      for (var ca of "Milk") ev.keyClickChar(ca, Qt.NoModifier, -1);
+      var addCloseBtn = shell.find(view, "fieldClose");
+      ev.mouseClick(addCloseBtn, addCloseBtn.width / 2, addCloseBtn.height / 2, Qt.LeftButton, Qt.NoModifier, -1);
+      if (!check(!view.fieldOpen && !view.cursor.byKeys && addBtn.border.width === 0, "Quick Add's × clears the keys' cursor border (" + JSON.stringify([view.cursor.index, view.cursor.byKeys, addBtn.border.width]) + ")")) return;
+      // The field's × leaves search without the keys' cursor border.
+      view.goTo(view.searchStop);
+      view.activate(true);
       for (var c2 of "parcel") ev.keyClickChar(c2, Qt.NoModifier, -1);
       var searchClose = shell.find(view, "fieldClose");
       if (!check(searchClose.tooltipText === "Close search", "search's × says so (" + searchClose.tooltipText + ")")) return;
       ev.mouseClick(searchClose, searchClose.width / 2, searchClose.height / 2, Qt.LeftButton, Qt.NoModifier, -1);
-      if (!check(!view.searching && !view.fieldOpen && view.query === "" && JSON.stringify(view.rows.map(function(row) { return row.key; })) === viewRows, "the field's × left search, the view's rows back")) return;
-      view.cursor.index = view.firstRowStop;
+      if (!check(!view.searching && !view.fieldOpen && !view.cursor.byKeys && searchBtn.border.width === 0 && view.query === "" && JSON.stringify(view.rows.map(function(row) { return row.key; })) === viewRows, "the field's × left search without the keys' cursor border (" + JSON.stringify([view.cursor.byKeys, searchBtn.border.width]) + ")")) return;
+      view.cursor.hover(view.firstRowStop);
       view.focusList();
       view.cursor.emitTextKey(view, "/");
       for (var c3 of "parcel") ev.keyClickChar(c3, Qt.NoModifier, -1);
       ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1);
       if (!check(view.searching && view.field.text === "", "Esc with text clears it")) return;
       ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1);
-      if (!check(!view.searching && !view.fieldOpen && view.cursor.index === view.searchStop && one.opened, "Esc when empty leaves search, the cursor on Search")) return;
+      if (!check(!view.searching && !view.fieldOpen && view.cursor.index === view.searchStop && view.cursor.byKeys && searchBtn.border.width === 1 && one.opened, "Esc when empty leaves search, the keys' cursor border on Search (" + JSON.stringify([view.cursor.index, view.cursor.byKeys, searchBtn.border.width]) + ")")) return;
       // A long list: Small grows past the old 13 rows, up to the popup's
       // cap (70% of the screen); the rows fade out at an edge where the
       // list continues.
@@ -2921,9 +2936,32 @@ ShellRoot {
       break;
     case 17:
       var ipcView = shell.ipcPanel.popup.bodyItem;
+      var ipcHandler = shell.ipcPanel.data.find(function(item) { return item.target === "foamy.todoist" && item.enabled && typeof item.add === "function"; });
       if (!check(shell.ipcPanel.opened && ipcView.fieldOpen && ipcView.fieldFocused && !ipcView.searching, "IPC add opened the field, focused")) return;
       ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1);
       if (!check(!ipcView.fieldOpen, "Esc closed it")) return;
+      // IPC add while already open on Settings (with a dropdown open), with
+      // dateMenu open, or on Small's task page (with its menu open) exits
+      // Settings, closes open menus/overlays and focuses Quick Add.
+      ipcView.settingsRequested();
+      var ipcDropdown = shell.find(ipcView.settingsPage, "panelWidth");
+      ipcDropdown.open();
+      if (!check(ipcView.editingSettings && ipcDropdown.popupOpen, "Settings and a dropdown are open before IPC add")) return;
+      ipcHandler.add();
+      if (!check(!ipcView.editingSettings && !ipcDropdown.popupOpen && ipcView.band.visible && ipcView.fieldOpen && ipcView.fieldFocused && !ipcView.searching, "IPC add exits Settings, closes its dropdown and focuses Quick Add (" + JSON.stringify([ipcView.editingSettings, ipcDropdown.popupOpen, ipcView.fieldOpen, ipcView.fieldFocused]) + ")")) return;
+      ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1);
+      ipcView.goTo(ipcView.stopOf("t4"));
+      ipcView.cursor.emitTextKey(ipcView, "d");
+      if (!check(ipcView.dateMenuItem.opened && store.holdingUndo, "dateMenu is open before IPC add")) return;
+      ipcHandler.add();
+      if (!check(!ipcView.dateMenuItem.opened && !store.holdingUndo && ipcView.fieldOpen && ipcView.fieldFocused, "IPC add closes dateMenu and focuses Quick Add (" + JSON.stringify([ipcView.dateMenuItem.opened, store.holdingUndo, ipcView.fieldOpen, ipcView.fieldFocused]) + ")")) return;
+      ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1);
+      ipcView.openTask("t4", false);
+      ipcView.editor.openPriorityMenu(false);
+      if (!check(ipcView.pageShown && ipcView.editor.menu.opened && store.holdingUndo, "the task page and its menu are open before IPC add")) return;
+      ipcHandler.add();
+      if (!check(!ipcView.pageShown && !ipcView.editor.menu.opened && !store.holdingUndo && ipcView.band.visible && ipcView.fieldOpen && ipcView.fieldFocused, "IPC add closes the task page and its menu and focuses Quick Add (" + JSON.stringify([ipcView.pageShown, ipcView.editor.menu.opened, ipcView.fieldOpen, ipcView.fieldFocused]) + ")")) return;
+      ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1);
       // The field's ×: the text and the field go at once, nothing is kept.
       ipcView.openAdd();
       for (var cx of "Milk") ev.keyClickChar(cx, Qt.NoModifier, -1);
@@ -3866,19 +3904,20 @@ ShellRoot {
           editor4.contentField.focusInput();
           editor4.contentField.cursorPosition = editor4.contentField.text.length;
           for (var c3 of " Three") ev.keyClickChar(c3, Qt.NoModifier, -1);
+          view.cursor.byKeys = true;
           ev.mouseClick(editor4.backButton, editor4.backButton.width / 2, editor4.backButton.height / 2, Qt.LeftButton, Qt.NoModifier, -1);
-          if (!check(!view.pageShown, "Back closed the page")) return;
+          if (!check(!view.pageShown && !view.cursor.byKeys, "clicking Back closed the page without the keys' cursor border (" + JSON.stringify([view.pageShown, view.cursor.byKeys]) + ")")) return;
           wait.waitFor(function() { return shell.calls("apply").length === from3 + 1 && !store.busy; }, 15000, function(ok5) {
             var backSent = shell.updatesSince(from3);
             if (!check(ok5 && JSON.stringify(backSent) === JSON.stringify([{ op: "update", id: "t4", content: "One Two Three" }]), "Back saved the typed text (" + JSON.stringify(backSent) + ")")) return;
             view.openTask("t4", false);
             wait.waitFor(function() { return view.pageShown && store.description.state === "ready" && editor4.contentField.text === "One Two Three"; }, 15000, function(ok6) {
               if (!check(ok6, "the page again, with the saved text")) return;
-              // Esc in a field without a change: back to the list, t4 under the cursor.
+              // Esc in a field without a change: back to the list, t4 under the keys' cursor.
               editor4.contentField.focusInput();
               ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1);
               var back4 = view.cursorRow();
-              if (!check(!view.pageShown && back4 && back4.id === "t4" && view.band.visible && !view.blocked, "Esc went back, t4 selected (" + (back4 && back4.id) + ")")) return;
+              if (!check(!view.pageShown && back4 && back4.id === "t4" && view.cursor.byKeys && view.band.visible && !view.blocked, "Esc went back, t4 under the keys' cursor (" + JSON.stringify([back4 && back4.id, view.cursor.byKeys]) + ")")) return;
               if (!check(store.description.id === "", "the description went with the editor")) return;
               // Enter on the row: the page; a description read that fails says so, with Retry.
               shell.put("reply-task.json", JSON.stringify({ ok: false, code: "NETWORK", error: "Can't reach Todoist. Check your connection." }));
@@ -4605,15 +4644,25 @@ ShellRoot {
     case 97:
       var lead = shell.leader();
       if (!check(shell.popupPlacement(lead, 880) === "", "IPC toggle: the leader's popup, 880 wide under its button (" + shell.popupPlacement(lead, 880) + ")")) return;
-      // IPC add while Wide is open: the caret in the band's field.
+      // IPC add while Wide is open (even with the pane's menu open): closes
+      // the menu and puts the caret in the band's field.
+      lead.popup.bodyItem.selectTask("t4");
+      lead.popup.bodyItem.editor.openPriorityMenu(false);
+      if (!check(lead.popup.bodyItem.editor.menu.opened && store.holdingUndo, "Wide's pane menu is open before IPC add")) return;
       var ipcAdd = lead.data.find(function(item) { return item.target === "foamy.todoist" && item.enabled && typeof item.add === "function"; });
       ipcAdd.add();
       break;
     case 98:
       var lead2 = shell.leader();
       var leadView = lead2.popup.bodyItem;
-      if (!check(lead2.opened && leadView.fieldOpen && !leadView.searching && leadView.size === "wide", "IPC add: the add field in the Wide popup")) return;
+      var ipcAdd2 = lead2.data.find(function(item) { return item.target === "foamy.todoist" && item.enabled && typeof item.add === "function"; });
+      if (!check(lead2.opened && !leadView.editor.menu.opened && !store.holdingUndo && leadView.fieldOpen && leadView.fieldFocused && !leadView.searching && leadView.size === "wide", "IPC add: closed the pane's menu and focused the add field in the Wide popup")) return;
+      leadView.band.openMenu(false);
+      if (!check(leadView.band.menuOpen, "Wide's ⋯ menu opened while the field is open")) return;
+      ipcAdd2.add();
+      if (!check(!leadView.band.menuOpen && leadView.fieldOpen && leadView.fieldFocused, "IPC add closed Wide's ⋯ menu and refocused Quick Add")) return;
       ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1);
+      leadView.clearSelection();
       // The Week view from Today with nothing selected: 880.
       // Then another size: Today, and "Open on: Last view" opens Today.
       leadView.setView("week");
@@ -4657,10 +4706,66 @@ ShellRoot {
       store.setToken("again");
       break;
     case 105:
-      // The keyring item went elsewhere: a SIGNED_OUT reply from any job
-      // clears the tasks and shows the signed-out state.
-      shell.put("reply-sync.json", JSON.stringify({ ok: false, code: "SIGNED_OUT", error: "Not signed in to Todoist." }));
-      store.sync();
+      // Switching tokens purges queued mutations from the old session
+      // (generation stamped at enqueue) and still syncs the new session.
+      shell.put("reply-token-set.json", JSON.stringify({ ok: true, state: "signed_in", user: shell.snapshot().user }));
+      shell.put("reply-sync.json", JSON.stringify(shell.snapshot()));
+      shell.hold("token-set");
+      store.setToken("switched");
+      wait.waitFor(function() { return shell.held("token-set"); }, 15000, function(heldToken) {
+        if (!check(heldToken && store.signedIn, "token-set is held while still signed in")) return;
+        var staleReq = store.add("Pre-switch task", "", "");
+        store.complete("t4");
+        store.flushCompletions();
+        var addsBeforeSwitch = shell.calls("add").length;
+        var appliesBeforeSwitch = shell.calls("apply").length;
+        var syncsBeforeSwitch = shell.calls("sync").length;
+        shell.release("token-set");
+        wait.waitFor(function() { return !store.busy && store.signedIn && store.loaded; }, 15000, function(switched) {
+          if (!check(switched && staleReq > 0 && shell.calls("add").length === addsBeforeSwitch && shell.calls("apply").length === appliesBeforeSwitch && shell.calls("sync").length === syncsBeforeSwitch + 1, "token-set purged queued pre-switch mutations and synced the new session (" + JSON.stringify([switched, shell.calls("add").length - addsBeforeSwitch, shell.calls("apply").length - appliesBeforeSwitch, shell.calls("sync").length - syncsBeforeSwitch]) + ")")) return;
+          // An in-flight add that fails with SIGNED_OUT transitions to
+          // signed_out without setting addUnseen (no bar dot), and purges
+          // queued non-token jobs behind it.
+          one.open();
+          wait.waitFor(function() { var v = one.popup.bodyItem; return one.opened && v && v.active; }, 10000, function(openedForAdd) {
+            if (!check(openedForAdd, "opened before SIGNED_OUT add")) return;
+            var addView = one.popup.bodyItem;
+            addView.openAdd();
+            addView.field.text = "Signed out task";
+            shell.put("reply-add.json", JSON.stringify({ ok: false, code: "SIGNED_OUT", error: "Not signed in to Todoist." }));
+            shell.hold("add");
+            addView.submit(true);
+            wait.waitFor(function() { return shell.held("add"); }, 15000, function(heldAdd) {
+              if (!check(heldAdd && store.addPending, "add is held before SIGNED_OUT")) return;
+              store.complete("t4");
+              store.flushCompletions();
+              var appliesBeforeSignOut = shell.calls("apply").length;
+              shell.release("add");
+              wait.waitFor(function() { return store.account === "signed_out" && !store.busy; }, 15000, function(signedOutOnAdd) {
+                if (!check(signedOutOnAdd && !store.addUnseen && shell.unseenShown() === "" && store.addError === "" && store.addDraft === "" && !store.addPending, "an add failing with SIGNED_OUT clears addUnseen and leaves no bar dot (" + JSON.stringify([signedOutOnAdd, store.addUnseen, shell.unseenShown(), store.addError, store.addDraft, store.addPending]) + ")")) return;
+                if (!check(shell.calls("apply").length === appliesBeforeSignOut && store.queue.length === 0, "SIGNED_OUT purged queued mutations (" + JSON.stringify([shell.calls("apply").length - appliesBeforeSignOut, store.queue.length]) + ")")) return;
+                one.close();
+                shell.put("reply-add.json", JSON.stringify(Object.assign(shell.snapshot(), { added: "t1" })));
+                wait.waitFor(function() { return !one.popup.visible; }, 5000, function(closedAfterAdd) {
+                  if (!check(closedAfterAdd, "closed after SIGNED_OUT add")) return;
+                  // And a sync failing with SIGNED_OUT after signing in again:
+                  store.setToken("again");
+                  wait.waitFor(function() { return store.signedIn && store.loaded && !store.busy; }, 15000, function(backIn) {
+                    if (!check(backIn, "signed in before SIGNED_OUT sync")) return;
+                    store.addUnseen = true;
+                    shell.put("reply-sync.json", JSON.stringify({ ok: false, code: "SIGNED_OUT", error: "Not signed in to Todoist." }));
+                    store.sync();
+                    wait.waitFor(function() { return store.account === "signed_out" && !store.busy; }, 15000, function(signedOutOnSync) {
+                      if (!check(signedOutOnSync && !store.addUnseen && shell.unseenShown() === "", "sync SIGNED_OUT clears addUnseen")) return;
+                      shell.signedOutAddChecked = true;
+                    });
+                  });
+                });
+              });
+            });
+          });
+        });
+      });
       break;
     case 106:
       if (!check(!store.loaded && !one.barContent.countLabel.visible && button.tooltipText === "Todoist: not signed in", "SIGNED_OUT: no tasks, no count (" + button.tooltipText + ")")) return;

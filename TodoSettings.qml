@@ -87,6 +87,8 @@ FoamySettingsPage {
   onVisibleChanged: if (!visible) {
     tokenInput.clear()
     askingSignOut = false
+    for (const dropdown of [panelWidth, afterAdd, openOn, othersTasks, barCount, refreshSeconds])
+      dropdown.close()
   }
   // A save of the Open command that the queue refuses leaves its value as
   // it was: saveFailed() makes the field show the saved command again and

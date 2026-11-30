@@ -48,7 +48,12 @@ FocusScope {
   property string mode: "page"
   // The rail's project list, for the project menu: [{id, name}].
   property var projects: []
+  property bool backByKeys: false
   signal back
+  function leavePage(fromKeyboard) {
+    backByKeys = !!fromKeyboard
+    back()
+  }
   signal keysReturned
   // The pane's Close: the selection ends, as Esc in the list.
   signal closeRequested
@@ -387,6 +392,7 @@ FocusScope {
     store.releaseSaves(Object.keys(pending).map(Number))
     pending = ({})
     savedNoticeTimer.stop()
+    backByKeys = false
     shownId = taskId
     picker.close()
     opened = ""
@@ -427,7 +433,7 @@ FocusScope {
   // Complete: the typed changes are saved first (a click here doesn't take
   // the keys from the field, and the task may leave the snapshot after),
   // so they reach the queue ahead of the completion.
-  function completeTask() {
+  function completeTask(fromKeyboard) {
     var id = shownId
     if (struck) {
       store.undo(id)
@@ -438,12 +444,12 @@ FocusScope {
     commit()
     store.complete(id)
     if (!pane)
-      back()
+      leavePage(fromKeyboard)
   }
   // Undo hides once used: when it had the keys, the ring takes them, so a
   // control still shows the focus.
   function undoCompletion(hadKeys) {
-    completeTask()
+    completeTask(hadKeys)
     if (hadKeys)
       ringBox.forceActiveFocus()
   }
@@ -565,11 +571,11 @@ FocusScope {
       if (editor.pane)
         editor.keysReturned()
       else
-        editor.back()
+        editor.leavePage(true)
     } else if (!editor.pane && event.key === (LayoutMirroring.enabled ? Qt.Key_Right : Qt.Key_Left) && pageBand.backButton.activeFocus) {
       // ← on the header (Back has the focus): back to the list.
       event.accepted = true
-      editor.back()
+      editor.leavePage(true)
     }
   }
 
@@ -600,7 +606,7 @@ FocusScope {
       editor.openPlaceMenu(keyboard)
     }
     saving: editor.saving
-    onBack: editor.back()
+    onBack: editor.leavePage(!pageBand.backButton.hovered)
     compactTrailing: [
       FoamyAction {
         objectName: "pageUndo"
@@ -792,11 +798,11 @@ FocusScope {
             Accessible.role: Accessible.CheckBox
             Accessible.checked: editor.completedLook
             Accessible.name: FoamyI18n.t("Complete")
-            Accessible.onPressAction: editor.completeTask()
+            Accessible.onPressAction: editor.completeTask(false)
             Keys.onPressed: function (event) {
               if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                 event.accepted = true
-                editor.completeTask()
+                editor.completeTask(true)
               }
             }
             FontMetrics {
@@ -838,7 +844,7 @@ FocusScope {
               anchors.fill: parent
               hoverEnabled: true
               cursorShape: editor.ringInert ? Qt.ArrowCursor : Qt.PointingHandCursor
-              onClicked: editor.completeTask()
+              onClicked: editor.completeTask(false)
             }
           }
           // The title wraps, as in Todoist; it is one line of text all the
@@ -1383,6 +1389,19 @@ FocusScope {
     // A pending move waits while a menu is open (the Date menu changes it).
     onAboutToOpen: editor.store.holdUndo(true)
     onClosed: editor.store.holdUndo(false)
+  }
+  function closeMenus() {
+    picker.close()
+    for (const item of [contentInput.editorItem, dueInput.editorItem, deadlineInput.editorItem, descriptionInput.editorItem]) {
+      const textEditor = item as Controls.TextArea
+      const contextMenu = textEditor ? textEditor.Controls.ContextMenu.menu : null
+      if (contextMenu && contextMenu.opened)
+        contextMenu.close()
+    }
+    if (opened !== "") {
+      saveField(opened)
+      closeField(opened, false)
+    }
   }
   // Each project, then its sections ("Project › Section"), the task's checked.
   function openPlaceMenu(keyboard) {

@@ -196,7 +196,7 @@ PanelKeyCatcher {
       return
     // Search ends with the view (its query never becomes an add draft); an
     // add draft stays, whatever changed the view.
-    leaveSearch()
+    leaveSearch(true, true)
     view = next
     projectId = next === "project" ? project : ""
     overdueOpen = false
@@ -319,10 +319,19 @@ PanelKeyCatcher {
   function openAdd() {
     if (!store.signedIn)
       return
+    if (editingSettings)
+      root.settingsClosed()
     if (editingTask !== "")
-      closeTask()
+      closeTask(false)
+    taskEditor.closeMenus()
+    dateMenu.close()
+    heroBand.closeMenu()
     if (searching)
-      leaveSearch()
+      leaveSearch(true, false)
+    const textEditor = addField.editorItem as Controls.TextArea
+    const contextMenu = textEditor ? textEditor.Controls.ContextMenu.menu : null
+    if (contextMenu && contextMenu.opened)
+      contextMenu.close()
     fieldOpen = true
     viewCursor.index = -1
     addField.focusInput()
@@ -340,13 +349,14 @@ PanelKeyCatcher {
   // the button it grew from when the field had the keys. The field itself
   // says whether it has them: at the end of its edit (editingFinished) the
   // fieldFocused binding may not have caught up yet.
-  function closeField() {
+  function closeField(fromKeyboard) {
     var hadKeys = addField.inputActiveFocus
     fieldOpen = false
     clearSuggest()
     addField.text = ""
     if (hadKeys) {
       viewCursor.index = addStop
+      viewCursor.byKeys = !!fromKeyboard
       focusList()
     }
   }
@@ -354,20 +364,23 @@ PanelKeyCatcher {
   // Esc twice); in search, search ends.
   function cancelField() {
     if (searching) {
-      leaveSearch()
+      leaveSearch(true, false)
       return
     }
     store.sentKept = false
     store.addError = ""
     store.addDraft = ""
     addField.text = ""
-    closeField()
+    closeField(false)
   }
   function startSearch() {
     if (!store.signedIn)
       return
     if (editingTask !== "")
-      closeTask()
+      closeTask(false)
+    taskEditor.closeMenus()
+    dateMenu.close()
+    heroBand.closeMenu()
     if (!searching) {
       // Search takes the field: an add draft in it is kept for when the
       // search ends (and for the next open, should the popup close first).
@@ -390,7 +403,7 @@ PanelKeyCatcher {
   // Ends search. A draft from before it comes back (the field open, the
   // caret at its end, the keys); without one, the field closes. When the
   // popup closes (`restore` false) the field just empties.
-  function leaveSearch(restore) {
+  function leaveSearch(restore, fromKeyboard) {
     if (!searching)
       return
     var hadKeys = fieldFocused
@@ -406,6 +419,7 @@ PanelKeyCatcher {
         clearSuggest()
         if (hadKeys) {
           viewCursor.index = searchStop
+          viewCursor.byKeys = !!fromKeyboard
           focusList()
         }
       }
@@ -423,7 +437,7 @@ PanelKeyCatcher {
     var text = query.trim()
     if (text === "" || searchDraft !== "")
       return
-    leaveSearch()
+    leaveSearch(true, false)
     // The text hides the placeholder that would name a remembered Week
     // day: the view's own day (today) then.
     weekAddColumn = ""
@@ -881,18 +895,23 @@ PanelKeyCatcher {
       if (weekShown)
         weekPaneOpen = true
       if (focusField)
-        Qt.callLater(taskEditor.focusFirst)
+        Qt.callLater(function () {
+          if (root.paneShown && !root.fieldFocused)
+            taskEditor.focusFirst()
+        })
       return
     }
     leaveField()
+    dateMenu.close()
     heroBand.closeMenu()
     editingTask = id
     Qt.callLater(function () {
-      taskEditor.backButton.forceActiveFocus()
+      if (root.pageShown)
+        taskEditor.backButton.forceActiveFocus()
     })
   }
   // Back from the page: the list, the task under the cursor.
-  function closeTask() {
+  function closeTask(fromKeyboard) {
     var id = editingTask
     taskEditor.commit()
     editingTask = ""
@@ -900,6 +919,7 @@ PanelKeyCatcher {
     var stop = stopOf(id)
     if (stop >= 0) {
       viewCursor.index = stop
+      viewCursor.byKeys = !!fromKeyboard
       Qt.callLater(reveal)
     }
   }
@@ -1023,7 +1043,7 @@ PanelKeyCatcher {
     if (at === addStop)
       return openAdd()
     if (at === searchStop)
-      return searching ? leaveSearch() : startSearch()
+      return searching ? leaveSearch(true, true) : startSearch()
     // The stop is ⋯, or the gear alone while signed out (no menu entries).
     if (at === menuStop)
       return heroBand.menuButton.visible ? heroBand.openMenu(true) : root.settingsRequested()
@@ -1240,9 +1260,9 @@ PanelKeyCatcher {
         } else if (!reasonKept)
           store.addError = ""
       } else if (searching)
-        leaveSearch()
+        leaveSearch(true, true)
       else
-        closeField()
+        closeField(true)
       event.accepted = true
     } else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
       // Never away from text: Tab switches panels only from an empty field.
@@ -1286,8 +1306,10 @@ PanelKeyCatcher {
     var addWanted = addOnOpen
     if (addWanted)
       root.addOnOpenUsed()
-    if (addWanted || store.addDraft !== "")
+    if (addWanted || (store.addDraft !== "" && !editingSettings))
       Qt.callLater(openAdd)
+    else if (store.addDraft !== "")
+      fieldOpen = true
     store.refreshIfStale(30000)
   }
   // Closing sends the completions still in their undo window at once, and
@@ -1298,7 +1320,7 @@ PanelKeyCatcher {
     // The add draft outlives the popup (search text never is one).
     if (!searching)
       store.addDraft = fieldOpen ? addField.text : ""
-    leaveSearch(false)
+    leaveSearch(false, false)
     fieldOpen = false
     clearSuggest()
     addField.text = ""
@@ -1515,7 +1537,7 @@ PanelKeyCatcher {
           viewCursor.hover(root.searchStop)
         onClicked: {
           root.leaveField()
-          root.searching ? root.leaveSearch() : root.startSearch()
+          root.searching ? root.leaveSearch(true, false) : root.startSearch()
         }
       }
     ]
@@ -1565,7 +1587,7 @@ PanelKeyCatcher {
       // change: the field's own right-click menu takes the keys too, and
       // its Paste needs the field open.
       onEditingFinished: if (!inputActiveFocus && root.fieldOpen && !root.searching && text === "")
-        root.closeField()
+        root.closeField(false)
       onCursorPositionChanged: root.updateSuggest()
       onKeyPressed: function (event) {
         root.fieldKey(event)
@@ -2063,7 +2085,7 @@ PanelKeyCatcher {
           onOpenRequested: {
             root.leaveField()
             if (root.stopOfRow[index] >= 0)
-              viewCursor.index = root.stopOfRow[index]
+              viewCursor.hover(root.stopOfRow[index])
             root.openTask(modelData.id, false)
           }
           onFoldRequested: {
@@ -2102,7 +2124,7 @@ PanelKeyCatcher {
         }
         onClicked: function (column, card) {
           root.leaveField()
-          viewCursor.index = root.firstRowStop
+          viewCursor.hover(root.firstRowStop)
           root.weekPlace(column, card)
           var current = root.weekCurrent()
           if (current)
@@ -2435,7 +2457,7 @@ PanelKeyCatcher {
     y: root.wide ? content.y : 0
     width: root.wide ? root.paneWidth : root.width
     height: root.wide ? content.height : root.height
-    onBack: root.closeTask()
+    onBack: root.closeTask(taskEditor.backByKeys)
     onKeysReturned: root.focusList()
     // The pane's Close: as Esc in the list (the pane saves on the way out).
     onCloseRequested: {

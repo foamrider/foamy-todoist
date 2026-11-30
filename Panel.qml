@@ -68,6 +68,7 @@ Ui.Panel {
   // The next open puts the caret in the add field whatever the setting says (IPC `add`).
   property bool addOnOpen: false
   function openToAdd() {
+    settingsState.hide()
     if (root.opened) {
       const view = panelPopup.ensureBody()
       if (view)

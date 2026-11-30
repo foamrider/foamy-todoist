@@ -30,6 +30,8 @@ QtObject {
   // can't be read: accountError says why), unavailable (no helper for this CPU).
   property string account: "checking"
   readonly property bool signedIn: account === "signed_in"
+  onAccountChanged: if (account === "signed_out")
+    addUnseen = false
   property var user: null
   property string accountError: ""
   // The helper's code for accountError ("" without one): the view offers
@@ -454,6 +456,10 @@ QtObject {
     }
   }
   function describeDone(job, reply, ok, code) {
+    if (!ok && reply && reply.code === "SIGNED_OUT") {
+      failed(reply, code)
+      return
+    }
     if (job.extra.request !== descriptionRequest || description.id !== job.extra.describe)
       return
     var task = ok && reply.task && typeof reply.task === "object" ? reply.task : null
@@ -471,8 +477,6 @@ QtObject {
       state: "error",
       error: ok ? FoamyI18n.t("Todoist sent an unexpected reply.") : failureText(reply, code)
     })
-    if (!ok && reply && reply.code === "SIGNED_OUT")
-      failed(reply, code)
   }
 
   // ---- adding -------------------------------------------------------------------
@@ -558,7 +562,7 @@ QtObject {
     // Set before the reason: a view that shows the error line as it
     // comes clears it at once. With every popup closed, the draft is the
     // store's; an open one's is in its field.
-    addUnseen = !ok && message !== "" && (addDraft !== "" || FoamyShared.demandCount("todoist") > 0)
+    addUnseen = signedIn && !ok && message !== "" && (addDraft !== "" || FoamyShared.demandCount("todoist") > 0)
     addErrorKind = message !== "" ? kind : ""
     addError = message
     if (!ok)
@@ -589,7 +593,8 @@ QtObject {
     var job = {
       command: command,
       input: input === null ? "" : JSON.stringify(input) + "\n",
-      extra: extra || {}
+      extra: extra || {},
+      generation: generation
     }
     if (account === "unavailable") {
       drop(job, accountError)
@@ -615,6 +620,10 @@ QtObject {
     while (queue.length) {
       const job = queue[0]
       queue = queue.slice(1)
+      if (job.generation !== generation && job.command !== "token-set" && job.command !== "token-clear") {
+        drop(job, "")
+        continue
+      }
       // While Todoist asks to wait, nothing that calls it starts: a sync
       // is dropped, an add or a change ends at once as failed.
       if (Date.now() < retryUntil && (job.command === "sync" || job.command === "add" || job.command === "apply" || job.command === "task")) {
@@ -669,7 +678,6 @@ QtObject {
     }
   }
   function start(job) {
-    job.generation = generation
     current = job
     helperInput = job.input
     // Always a pipe, closed once the input (maybe none) is written: the
@@ -772,10 +780,18 @@ QtObject {
     if (job.command === "task")
       return stale ? undefined : describeDone(job, reply, ok, code)
     if (job.extra.closing)
-      closingDone(job.extra.closing, ok, stale)
+      closingDone(job.extra.closing, ok, stale || (!ok && !!reply && reply.code === "SIGNED_OUT"))
     if (job.extra.moving)
       movingDone(job.extra.moving)
     if (stale) {
+      if (job.command === "add")
+        addFinished(job.extra.request, false, "", "")
+      if (job.extra.update)
+        saveDone(job, false, "")
+      return
+    }
+    if (!ok && reply && reply.code === "SIGNED_OUT") {
+      failed(reply, code)
       if (job.command === "add")
         addFinished(job.extra.request, false, "", "")
       if (job.extra.update)
@@ -786,7 +802,7 @@ QtObject {
     // its field, not as a sync error.
     if (ok)
       receive(reply)
-    else if ((job.command !== "add" && !job.extra.update) || (reply && reply.code === "SIGNED_OUT"))
+    else if (job.command !== "add" && !job.extra.update)
       failed(reply, code)
     // Quick Add went out but no answer came: the task may exist. A sync
     // now shows whether it does (the queue still honours a rate limit).
@@ -829,6 +845,8 @@ QtObject {
     accountError = ""
     accountErrorCode = ""
     user = reply.user || null
+    if (reply.state !== "signed_in" && account !== "signed_out")
+      clearSession()
     account = reply.state === "signed_in" ? "signed_in" : "signed_out"
     if (signedIn)
       sync()
@@ -845,8 +863,7 @@ QtObject {
       return
     }
     tokenError = ""
-    generation++
-    resetData()
+    clearSession()
     // The token is stored but its new cache wasn't written: shown until a
     // sync answers.
     if (reply.warning)
@@ -930,7 +947,7 @@ QtObject {
     failures++
     // Signed out elsewhere (the keyring item went): say so.
     if (errorCode === "SIGNED_OUT") {
-      resetData()
+      clearSession()
       account = "signed_out"
       user = null
       return
@@ -997,10 +1014,9 @@ QtObject {
       token: token
     })
   }
-  function signOut() {
-    tokenError = ""
-    // Anything queued is for the account that goes; a reply already on its
-    // way is ignored (generation).
+  // Bumps `generation`, drops queued jobs from the previous session (keeping
+  // token-set and token-clear), and clears the session's data.
+  function clearSession() {
     generation++
     var keep = function (job) {
       return job.command === "token-set" || job.command === "token-clear"
@@ -1014,6 +1030,10 @@ QtObject {
     dropped.forEach(function (job) {
       store.drop(job, "")
     })
+  }
+  function signOut() {
+    tokenError = ""
+    clearSession()
     enqueue("token-clear", null)
   }
 
