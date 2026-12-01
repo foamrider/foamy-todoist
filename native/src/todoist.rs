@@ -485,6 +485,10 @@ impl Context {
                     failure
                 }
             })?;
+        // A server or gateway can fail after the task has already been created.
+        if (500..600).contains(&reply_body.status) {
+            return Err(unknown_outcome());
+        }
         if !(200..300).contains(&reply_body.status) {
             return Err(refused(&reply_body));
         }

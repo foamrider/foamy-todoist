@@ -1417,14 +1417,7 @@ FocusScope {
     var current = options.findIndex(function (option) {
       return option.value === here
     })
-    openPlacePage(options, here, Math.floor(Math.max(0, current) / placesPerPage), keyboard)
-  }
-  // FoamyMenu builds one live row per entry. Keep the current place and
-  // every destination reachable without constructing thousands of QML rows.
-  readonly property int placesPerPage: 32
-  function openPlacePage(options, here, page, keyboard) {
-    var start = page * placesPerPage
-    var entries = options.slice(start, start + placesPerPage).map(function (option) {
+    openMenuPage(pane ? paneHeadPlace.menuAnchor : pageBand.compactTitleMenuAnchor, options, Math.floor(Math.max(0, current) / choicesPerPage), keyboard, function (option) {
       var project = editor.store.model.projects[option.projectId]
       return {
         text: option.label,
@@ -1436,23 +1429,29 @@ FocusScope {
         }
       }
     })
+  }
+  // FoamyMenu creates one live row per entry; only build the current page.
+  readonly property int choicesPerPage: 32
+  function openMenuPage(anchor, options, page, keyboard, entryFor) {
+    var start = page * choicesPerPage
+    var entries = options.slice(start, start + choicesPerPage).map(entryFor)
     if (start > 0)
       entries.push({
         text: FoamyI18n.t("Back"),
         iconName: "chevron-left",
         pick: function () {
-          editor.openPlacePage(options, here, page - 1, true)
+          editor.openMenuPage(anchor, options, page - 1, true, entryFor)
         }
       })
-    if (start + placesPerPage < options.length)
+    if (start + choicesPerPage < options.length)
       entries.push({
         text: FoamyI18n.t("Next"),
         iconName: "chevron-right",
         pick: function () {
-          editor.openPlacePage(options, here, page + 1, true)
+          editor.openMenuPage(anchor, options, page + 1, true, entryFor)
         }
       })
-    openMenu(pane ? paneHeadPlace.menuAnchor : pageBand.compactTitleMenuAnchor, entries, keyboard)
+    openMenu(anchor, entries, keyboard)
   }
   // Date: the days a click moves the task to (as the list's menu: the
   // time stays, TodoStore.move), then Type a date… for Todoist's words. A
@@ -1539,7 +1538,7 @@ FocusScope {
       save("labels", task.labels.concat([name]))
   }
   function openLabelMenu(keyboard) {
-    openMenu(labelAdd.visible ? labelAdd : labelsSection, freeLabels.map(function (name) {
+    openMenuPage(labelAdd.visible ? labelAdd : labelsSection, freeLabels, 0, keyboard, function (name) {
       return {
         text: name,
         iconName: "plus",
@@ -1547,7 +1546,7 @@ FocusScope {
           editor.addLabel(name)
         }
       }
-    }), keyboard)
+    })
   }
 
   // One property, as in Todoist: one row (taller only for more label

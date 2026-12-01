@@ -124,8 +124,8 @@
 //! `NETWORK`, `TIMEOUT`, `RATE_LIMITED` (HTTP 429, with `"retry_after"`
 //! seconds when Todoist gives them), `HTTP`, `TLS_UNSUPPORTED`, `BUSY`,
 //! `LOCK_UNAVAILABLE`, `NOT_FOUND` (`task` only), `UNKNOWN_OUTCOME` (`add` only: the Quick Add request
-//! went out but no answer came back, a timeout or a lost connection, or a
-//! 2xx answer without a usable task id, so the task may exist; a failure before the request went out stays
+//! went out and the connection failed, the server returned 5xx, or a 2xx
+//! reply lacked a usable task id. The task may exist. A failure before dispatch stays
 //! `NETWORK`, `TIMEOUT` or `TLS_UNSUPPORTED`) or `INTERNAL`. Every `error`
 //! (and `warning`) is a
 //! catalog key of the plugin's `i18n/en.json`; varying details follow it

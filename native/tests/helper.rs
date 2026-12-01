@@ -1253,6 +1253,27 @@ fn a_quick_add_without_an_answer_has_an_unknown_outcome() {
 }
 
 #[test]
+fn quick_add_distinguishes_server_failures_from_clear_refusals() {
+    let home = Home::signed_in("add-server-error");
+    for (status_code, expected) in [
+        (504, "UNKNOWN_OUTCOME"),
+        (502, "UNKNOWN_OUTCOME"),
+        (503, "UNKNOWN_OUTCOME"),
+        (500, "UNKNOWN_OUTCOME"),
+        (400, "HTTP"),
+        (401, "INVALID_TOKEN"),
+        (429, "RATE_LIMITED"),
+    ] {
+        let server = Server::start(vec![status(status_code, "")], TOKEN);
+        let (reply, _) = home.run("add", r#"{"text":"Call Bob"}"#, &server.base);
+        assert_eq!(reply["code"], expected, "HTTP {status_code}: {reply}");
+        let seen = server.seen();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].path, "/tasks/quick");
+    }
+}
+
+#[test]
 fn a_quick_add_answer_without_a_task_id_has_an_unknown_outcome() {
     let home = Home::signed_in("unknown-2xx");
     let server = Server::start(vec![ok(full_sync())], TOKEN);

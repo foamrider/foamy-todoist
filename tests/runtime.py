@@ -2403,7 +2403,7 @@ ShellRoot {
     case 54: return [function() { return one.opened && view.active && view.fieldFocused; }, 10000, "the reopened popup with the edit"];
     case 55: return [function() { return !view.addBusy && !store.busy && shell.calls("sync").length > shell.callsBefore; }, 15000, "an add with an unknown outcome, then a sync"];
     case 56: return [function() { return Kit.FoamyI18n.language === "no" && view.fieldFocused; }, 10000, "Norwegian"];
-    case 57: return [function() { return !view.addBusy && !store.busy && shell.calls("add").length > shell.callsBefore; }, 15000, "the add with an unknown outcome in Norwegian"];
+    case 57: return [function() { return !view.addBusy && !store.busy && shell.calls("sync").length > shell.callsBefore; }, 15000, "the helper reported an unknown outcome, then the panel synced"];
     case 58: return [function() { return shell.othersChecked && store.othersTasks === "hide" && Kit.FoamyI18n.language === "en"; }, 10000, "the setting shown, then back to hide"];
     case 59: return [function() { return view.fieldFocused; }, 10000, "the field for an add across two monitors"];
     case 60: return [function() { var v = two.popup.bodyItem; return two.opened && v && v.active && v.fieldFocused && shell.held("add"); }, 10000, "the other monitor's popup with the draft, the add held"];
@@ -3527,7 +3527,7 @@ ShellRoot {
       break;
     case 56:
       // The same in Norwegian (a longer text): sent again, as the field still holds it.
-      shell.callsBefore = shell.calls("add").length;
+      shell.callsBefore = shell.calls("sync").length;
       ev.keyClick(Qt.Key_Return, Qt.ShiftModifier, -1);
       break;
     case 57:
@@ -3919,7 +3919,22 @@ ShellRoot {
       ev.mouseClick(labelsCaption, 4, labelsCaption.height / 2, Qt.LeftButton, Qt.NoModifier, -1);
       var offered = editor4.menu.entries.map(function(entry) { return entry.text; });
       if (!check(plusLabel.visible && shell.sectionBox(editor4, "section-labels").Accessible.name === "Add label" && editor4.menu.opened && JSON.stringify(offered) === JSON.stringify(["calls", "errand", "office", "Waiting on"]), "+ offers the personal labels the task lacks (" + JSON.stringify(offered) + ")")) return;
-      editor4.menu.activate(0);
+      editor4.menu.close();
+      // Keep "calls" last so its real pick also exercises the full update below.
+      var manyLabels = Array.from({ length: 100 }, function(_, n) { return { id: "extra-" + n, name: "A label " + n }; });
+      manyLabels.push({ id: "calls", name: "calls" });
+      store.snapshot = Object.assign({}, store.snapshot, { labels: manyLabels });
+      ev.mouseClick(labelsCaption, 4, labelsCaption.height / 2, Qt.LeftButton, Qt.NoModifier, -1);
+      for (var p = 0; p < manyLabels.length; p++) {
+        var labelEntries = editor4.menu.entries;
+        if (!check(labelEntries.length <= 34, "the label menu limits its live rows on every page, got " + labelEntries.length)) return;
+        var nextLabels = labelEntries.findIndex(function(entry) { return entry.text === "Next"; });
+        if (nextLabels < 0) break;
+        editor4.menu.activate(nextLabels);
+      }
+      var finalLabel = editor4.menu.entries.findIndex(function(entry) { return entry.text === "calls"; });
+      if (!check(finalLabel >= 0 && editor4.menu.entries.some(function(entry) { return entry.text === "Back"; }), "the last label is selectable and the previous page is reachable")) return;
+      editor4.menu.activate(finalLabel);
       wait.waitFor(function() { return shell.calls("apply").length === shell.callsBefore + 5 && !store.busy && !editor4.saving; }, 15000, function(ok) {
         if (!check(ok, "the labels were saved")) return;
         var sentLabels = JSON.parse(shell.calls("apply").pop().slice("apply ".length));
