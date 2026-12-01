@@ -1374,9 +1374,7 @@ FocusScope {
     }
   }
   function openMenu(anchor, entries, keyboard) {
-    menuItems.forEach(function (item) {
-      item.destroy()
-    })
+    picker.close()
     menuItems = entries.map(function (entry) {
       return menuEntry.createObject(editor, entry)
     })
@@ -1388,7 +1386,14 @@ FocusScope {
     id: picker
     // A pending move waits while a menu is open (the Date menu changes it).
     onAboutToOpen: editor.store.holdUndo(true)
-    onClosed: editor.store.holdUndo(false)
+    onClosed: {
+      editor.store.holdUndo(false)
+      picker.items = []
+      editor.menuItems.forEach(function (item) {
+        item.destroy()
+      })
+      editor.menuItems = []
+    }
   }
   function closeMenus() {
     picker.close()
@@ -1408,7 +1413,18 @@ FocusScope {
     if (!base)
       return
     var here = Edit.placeValue(base.projectId, base.sectionId)
-    openMenu(pane ? paneHeadPlace.menuAnchor : pageBand.compactTitleMenuAnchor, Edit.placeOptions(store.model, projects).map(function (option) {
+    var options = Edit.placeOptions(store.model, projects)
+    var current = options.findIndex(function (option) {
+      return option.value === here
+    })
+    openPlacePage(options, here, Math.floor(Math.max(0, current) / placesPerPage), keyboard)
+  }
+  // FoamyMenu builds one live row per entry. Keep the current place and
+  // every destination reachable without constructing thousands of QML rows.
+  readonly property int placesPerPage: 32
+  function openPlacePage(options, here, page, keyboard) {
+    var start = page * placesPerPage
+    var entries = options.slice(start, start + placesPerPage).map(function (option) {
       var project = editor.store.model.projects[option.projectId]
       return {
         text: option.label,
@@ -1419,7 +1435,24 @@ FocusScope {
           editor.save("place", option.value)
         }
       }
-    }), keyboard)
+    })
+    if (start > 0)
+      entries.push({
+        text: FoamyI18n.t("Back"),
+        iconName: "chevron-left",
+        pick: function () {
+          editor.openPlacePage(options, here, page - 1, true)
+        }
+      })
+    if (start + placesPerPage < options.length)
+      entries.push({
+        text: FoamyI18n.t("Next"),
+        iconName: "chevron-right",
+        pick: function () {
+          editor.openPlacePage(options, here, page + 1, true)
+        }
+      })
+    openMenu(pane ? paneHeadPlace.menuAnchor : pageBand.compactTitleMenuAnchor, entries, keyboard)
   }
   // Date: the days a click moves the task to (as the list's menu: the
   // time stays, TodoStore.move), then Type a date… for Todoist's words. A

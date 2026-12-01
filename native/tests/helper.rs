@@ -725,6 +725,10 @@ fn add_follows_up_with_the_views_date_and_project() {
     let (reply, _) = home.run("add", &input.to_string(), &base);
     let seen = thread.join().unwrap();
     assert_eq!(reply["added"], "T6");
+    assert!(
+        reply.get("warning").is_none(),
+        "no unused follow-up ID should need confirmation: {reply}"
+    );
     assert!(seen[1].field("commands").is_none(), "{:?}", seen[1]);
 }
 

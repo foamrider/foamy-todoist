@@ -20,9 +20,9 @@ QtObject {
   id: store
 
   readonly property string pluginDir: FoamyNative.localPath(Qt.resolvedUrl("."))
-  // The helper's argv (after the timeout); tests replace it.
+  // The bounded helper command; the runtime fixture supplies its own command.
   property var helperCommand: function (args) {
-    return FoamyNative.command(store.pluginDir, "foamy-todoist-helper", args)
+    return ["timeout", "--kill-after=2s", "30s"].concat(FoamyNative.command(store.pluginDir, "foamy-todoist-helper", args))
   }
 
   // ---- the sign-in --------------------------------------------------------------
@@ -683,7 +683,7 @@ QtObject {
     // Always a pipe, closed once the input (maybe none) is written: the
     // helper reads its request to the end of standard input.
     helper.stdinEnabled = true
-    helper.command = ["timeout", "--kill-after=2s", "30s"].concat(helperCommand([job.command]))
+    helper.command = helperCommand([job.command])
     helper.running = true
   }
   // The one way a job ends: its exit, or a start that failed (code -1).
@@ -804,10 +804,6 @@ QtObject {
       receive(reply)
     else if (job.command !== "add" && !job.extra.update)
       failed(reply, code)
-    // Quick Add went out but no answer came: the task may exist. A sync
-    // now shows whether it does (the queue still honours a rate limit).
-    if (job.command === "add" && !ok && reply && reply.code === "UNKNOWN_OUTCOME")
-      syncSoon()
     // What the failed completions and moves did is learned from a
     // snapshot, now.
     if (!ok && (job.extra.closing || job.extra.moving))
@@ -822,9 +818,18 @@ QtObject {
             store.noteMoveErrors([id], result && typeof result.error === "string" ? store.helperText(result.error) : FoamyI18n.t("Todoist didn't accept the change."))
         })
     }
-    if (job.command === "add")
-      addFinished(job.extra.request, ok, ok ? (reply.warning ? helperText(reply.warning) : "") : failureText(reply, code), addOutcome(ok, reply, code))
-    else if (ok && reply.warning)
+    if (job.command === "add") {
+      const outcome = addOutcome(ok, reply, code)
+      let message = ""
+      if (outcome === "unknown") {
+        message = FoamyI18n.t("Todoist didn't answer. The task may have been added: check the list before adding it again.")
+        syncSoon()
+      } else if (!ok)
+        message = failureText(reply, code)
+      else if (reply.warning)
+        message = helperText(reply.warning)
+      addFinished(job.extra.request, ok, message, outcome)
+    } else if (ok && reply.warning)
       error = helperText(reply.warning)
     if (job.extra.update) {
       // The task's own result: "ok", or why Todoist refused it.

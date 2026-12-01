@@ -136,14 +136,14 @@ function change(task, key, value, description) {
       return fail(ERRORS.emptyContent)
     if (chars(content) > MAX_CONTENT)
       return fail(ERRORS.longContent)
-    if (/[\u0000-\u001f\u007f]/.test(content))
+    if (/[\u0000-\u001f\u007f-\u009f]/.test(content))
       return fail(ERRORS.controlContent)
     return send({ content: content })
   case "due":
     var due = String(value).trim()
     if (due === task.dueString.trim())
       return none
-    if (chars(due) > MAX_DUE_STRING || /[\u0000-\u001f\u007f]/.test(due))
+    if (chars(due) > MAX_DUE_STRING || /[\u0000-\u001f\u007f-\u009f]/.test(due))
       return fail(ERRORS.dueString)
     return send({ due_string: due })
   case "deadline":
@@ -165,7 +165,7 @@ function change(task, key, value, description) {
     var seen = Object.create(null)
     for (var i = 0; i < labels.length; i++) {
       var name = labels[i]
-      if (typeof name !== "string" || name === "" || chars(name) > MAX_LABEL || /[\u0000-\u001f\u007f]/.test(name))
+      if (typeof name !== "string" || name === "" || chars(name) > MAX_LABEL || /[\u0000-\u001f\u007f-\u009f]/.test(name))
         return fail(ERRORS.labels)
       if (seen[name.toLowerCase()])
         return fail(ERRORS.twiceLabel)
@@ -189,7 +189,7 @@ function change(task, key, value, description) {
       return none
     if (chars(text) > MAX_DESCRIPTION)
       return fail(ERRORS.longDescription)
-    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text))
+    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(text))
       return fail(ERRORS.controlDescription)
     return send({ description: text })
   }
@@ -210,19 +210,20 @@ function request(id, fields) {
 // model's sections map. Each entry: {value (placeValue), label, projectId,
 // section (true for a section)}.
 function placeOptions(model, projects) {
-  var sectionsIn = function (projectId) {
-    return Object.keys(model.sections).map(function (id) {
-      return model.sections[id]
-    }).filter(function (section) {
-      return section.projectId === projectId
-    }).sort(function (a, b) {
-      return a.order - b.order || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
-    })
-  }
+  var byProject = Object.create(null)
+  Object.keys(model.sections).forEach(function (id) {
+    var section = model.sections[id]
+    if (!byProject[section.projectId])
+      byProject[section.projectId] = []
+    byProject[section.projectId].push(section)
+  })
   var out = []
   projects.forEach(function (project) {
     out.push({ value: placeValue(project.id, ""), label: project.name, projectId: project.id, section: false })
-    sectionsIn(project.id).forEach(function (section) {
+    var sections = byProject[project.id] || []
+    sections.sort(function (a, b) {
+      return a.order - b.order || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+    }).forEach(function (section) {
       out.push({ value: placeValue(project.id, section.id), label: project.name + " › " + section.name, projectId: project.id, section: true })
     })
   })

@@ -138,6 +138,7 @@ ShellRoot {
   // One word with no break opportunity (no hyphens): the tooltip must still wrap it.
   readonly property string longLabel: "Alabelnamewithnobreakopportunitylongenoughtooverflowthechip"
   TestEvent { id: ev }
+  FoamyWait { id: launchWait }
   FoamyWait { id: wait }
   // A fixture file, written and read back. A FileView skips a write of the
   // text it holds, and it may not have read a new path yet, so it reads the
@@ -2330,7 +2331,7 @@ ShellRoot {
   Component.onCompleted: {
     var store = Plugin.TodoStore;
     store.helperCommand = function(args) {
-      return ["sh", "-c", Quickshell.env("FAKE_HELPER"), "fake-helper"].concat(args);
+      return ["timeout", "--kill-after=2s", "30s", "sh", "-c", Quickshell.env("FAKE_HELPER"), "fake-helper"].concat(args);
     };
     store.now = function() { return new Date(shell.clock.at.getTime()); };
     store.updateToday();
@@ -3499,10 +3500,17 @@ ShellRoot {
       // Quick Add sent, no answer: the task may exist. Say so, keep the text, sync.
       ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1);
       shell.put("slow-add", "");
-      shell.put("reply-add.json", JSON.stringify({ ok: false, code: "UNKNOWN_OUTCOME", error: shell.unknownText }));
       shell.callsBefore = shell.calls("sync").length;
+      var workingCommand = store.helperCommand;
+      store.helperCommand = function(args) { return args[0] === "add" ? ["/nonexistent/foamy-wrapper"] : workingCommand(args); };
       for (var b of "Call Bob") ev.keyClickChar(b, Qt.NoModifier, -1);
       ev.keyClick(Qt.Key_Return, Qt.ShiftModifier, -1);
+      launchWait.waitFor(function() { return !view.addBusy && store.addErrorKind === "refused"; }, 10000, function(ok) {
+        if (!check(ok && !store.busy && shell.calls("sync").length === shell.callsBefore, "an add that never started is refused without a refresh")) return;
+        store.helperCommand = workingCommand;
+        shell.put("exit-add", "124");
+        ev.keyClick(Qt.Key_Return, Qt.ShiftModifier, -1);
+      });
       break;
     case 55:
       if (!check(Plugin.TodoStore.addErrorKind === "unknown", "no answer: the task may exist (" + Plugin.TodoStore.addErrorKind + ")")) return;
@@ -3513,6 +3521,8 @@ ShellRoot {
       if (!check(shell.unseenShown() === "", "a failure the open popup shows marks no bar: " + shell.unseenShown())) return;
       // The whole message shows at the field, wrapped, in the warning tone.
       if (!check(shell.addErrorLayout(view, shell.unknownText, Kit.FoamyPalette.warning, 2) === "", "the add error at standard width: " + shell.addErrorLayout(view, shell.unknownText, Kit.FoamyPalette.warning, 2))) return;
+      shell.put("exit-add", "");
+      shell.put("reply-add.json", JSON.stringify({ ok: false, code: "UNKNOWN_OUTCOME", error: shell.unknownText }));
       shell.pickLanguage("no");
       break;
     case 56:
@@ -3866,8 +3876,26 @@ ShellRoot {
         stops.push(editor3.descriptionField.inputActiveFocus ? "editDescription" : editor3.contentField.inputActiveFocus ? "editContent" : shell.focusedSection(editor3));
       }
       if (!check(JSON.stringify(stops) === JSON.stringify(["foamyTitleAction", "editOpen", "editRing", "editContent", "editDescription", "section-due", "section-deadline", "section-priority", "section-labels", "removeLabel"]), "Tab: the place after Back, then one stop per section (" + JSON.stringify(stops) + ")")) return;
-      // Enter on the place opens the move menu on the task's place; Esc
-      // closes it and gives the keys back to the place.
+      // A large account can reach every section with a bounded number of live rows.
+      var savedSnapshot = store.snapshot;
+      var largeSnapshot = Object.assign({}, savedSnapshot, { sections: savedSnapshot.sections.slice() });
+      for (var n = 0; n < 120; n++)
+        largeSnapshot.sections.push({ id: "extra-" + n, project_id: "work", name: "Section " + n, section_order: n + 10 });
+      store.snapshot = largeSnapshot;
+      editor3.openPlaceMenu(true);
+      if (!check(editor3.menu.entries.length <= 34, "large project menus create at most one page of live entries")) return;
+      var placeLabels = [];
+      for (var page = 0; page < 10; page++) {
+        var entries = editor3.menu.entries;
+        placeLabels = placeLabels.concat(entries.map(function(entry) { return entry.text; }));
+        var nextPage = entries.findIndex(function(entry) { return entry.text === "Next"; });
+        if (nextPage < 0) break;
+        editor3.menu.activate(nextPage);
+      }
+      if (!check(placeLabels.indexOf("Work › Section 119") >= 0 && editor3.menu.entries.some(function(entry) { return entry.text === "Back"; }), "the last section and the route back remain available")) return;
+      editor3.menu.close();
+      store.snapshot = savedSnapshot;
+      // Enter starts on the current place; Esc returns focus to its button.
       editor3.placeButton.forceActiveFocus();
       ev.keyClick(Qt.Key_Return, Qt.NoModifier, -1);
       var placeAt = editor3.menu.currentIndex;

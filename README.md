@@ -328,7 +328,8 @@ anywhere in it, or Enter on it (one Tab stop each), changes it.
   control: in Small the band's title, in Wide the pane's header, with the
   project's mark and a chevron. A click on it, or Enter or Space, opens
   the menu of your projects and their sections under it, the task's place
-  checked; a pick moves the task. A move Todoist refuses shows why on one
+  checked. Use **Next** and **Back** in a long menu. Picking a project or
+  section moves the task. A move Todoist refuses shows why on one
   line under it, above the task, with **Retry**. The place has the
   header's room first: it ends with "…" only where **Undo**, **Open in
   Todoist** and **Close** leave it less, and shows whole when you point at

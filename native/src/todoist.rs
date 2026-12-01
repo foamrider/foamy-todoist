@@ -221,6 +221,9 @@ pub fn retry_seconds(failure: &Failure) -> Option<u64> {
 
 /// UUIDs (version 4) for Sync commands, from the kernel's random source.
 fn uuids(count: usize) -> Result<Vec<String>, Failure> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
     let mut bytes = vec![0u8; count * 16];
     File::open("/dev/urandom")
         .and_then(|mut random| random.read_exact(&mut bytes))
@@ -462,6 +465,10 @@ impl Context {
         let token = stored_token(&self.vault)?;
         let path = cache_file()?;
         let mut state = load(&path);
+        // Reserve any follow-up IDs before creation: once Todoist returns a
+        // task ID, entropy failure must never turn the add into a refusal.
+        let mut ids =
+            uuids(usize::from(add.due_date.is_some()) + usize::from(add.project_id.is_some()))?;
         // Quick Add has no idempotency key: once the request went out, a lost
         // answer means the task may exist. Saying so keeps the panel from
         // adding it twice without the user deciding.
@@ -514,7 +521,7 @@ impl Context {
         {
             commands.push(("item_move", json!({"id": id, "project_id": project})));
         }
-        let ids = uuids(commands.len())?;
+        ids.truncate(commands.len());
         let commands: Vec<Value> = commands
             .into_iter()
             .zip(&ids)
@@ -1123,6 +1130,17 @@ mod tests {
             Value::Object(cleared.fields),
             json!({"description": "", "due": null, "deadline": null, "labels": []})
         );
+        for control in ['\u{80}', '\u{85}', '\u{9f}'] {
+            let text = format!("a{control}b");
+            for fields in [
+                json!({"content":text}),
+                json!({"due_string":text}),
+                json!({"description":text}),
+                json!({"labels":[text]}),
+            ] {
+                assert!(update(fields).is_err());
+            }
+        }
         // Bounds, at the limit.
         let longest = update(json!({
             "content": "é".repeat(500), "description": "é".repeat(MAX_DESCRIPTION),

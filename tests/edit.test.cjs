@@ -66,6 +66,12 @@ test('moves: only what the user changed', () => {
 });
 
 test('what the helper would refuse is caught first, with its message', () => {
+  for (const control of ['\u0080', '\u0085', '\u009f']) {
+    const text = 'a' + control + 'b';
+    for (const [key, value] of [['content', text], ['due', text], ['description', text], ['labels', [text]]])
+      assert.ok(change(key, value, '').error, key + ' rejects C1');
+  }
+  assert.equal(change('description', 'a\tb\r\nc', '').error, '');
   assert.equal(change('content', '   ').error, 'Enter a task.');
   assert.equal(change('content', 'x'.repeat(501)).error, 'A task can have at most 500 characters.');
   assert.equal(change('content', '😀'.repeat(500)).error, '', '500 characters, though 1000 UTF-16 units');
