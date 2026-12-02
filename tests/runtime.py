@@ -101,7 +101,7 @@ ShellRoot {
   property var listBox: []
   property bool othersChecked: false
   property bool submitRepliesChecked: false
-  property bool appendOnOtherMonitor: false
+  property string restoreCase: "unchanged"
   // Set when step 41's clicks away from the empty add field are done: on
   // the way, the view and the field pass through what gate 42 waits for.
   property bool clickedAway: false
@@ -1423,11 +1423,6 @@ ShellRoot {
       }
       var dropdown = shell.find(page, keys[i]);
       var saved = dropdown.value;
-      function elidesLabel(item) {
-        if (item.visible && item.text === dropdown.currentLabel() && item.truncated) return true;
-        return item.children.some(elidesLabel);
-      }
-      if (!check(!elidesLabel(dropdown.triggerItem), keys[i] + ": the selected label fits the settings dropdown")) return;
       var values = dropdown.options.map(function(option) { return dropdown.optionValue(option); });
       var at = values.indexOf(saved);
       var down = at + 1 < values.length;
@@ -2457,7 +2452,7 @@ ShellRoot {
     case 57: return [function() { return !view.addBusy && !store.busy && shell.calls("sync").length > shell.callsBefore; }, 15000, "the helper reported an unknown outcome, then the panel synced"];
     case 58: return [function() { return shell.othersChecked && store.othersTasks === "hide" && Kit.FoamyI18n.language === "en" && one.opened && view && view.active; }, 10000, "the setting shown, then back to hide"];
     case 59: return [function() { return view.fieldFocused; }, 10000, "the field for an add across two monitors"];
-    case 60: return [function() { var v = two.popup.bodyItem; return two.opened && v && v.active && v.fieldFocused && shell.held("add"); }, 10000, "the other monitor's popup with the draft, the add held"];
+    case 60: return [function() { var v = two.popup.bodyItem; return two.opened && v && v.active && (shell.restoreCase === "settings" ? v.editingSettings && v.settingsPage.backTarget.activeFocus : v.fieldFocused) && shell.held("add"); }, 10000, "the other monitor's popup with the draft, the add held"];
     case 61: return [function() { var v = two.popup.bodyItem; return !store.busy && !v.addBusy && shell.calls("add").length > shell.callsBefore; }, 15000, "the add from the first monitor answered"];
     case 62: return [function() { return !store.busy; }, 15000, "the sync of the poll after midnight"];
     case 63: return [function() { return !store.busy && shell.calls("sync").length > shell.callsBefore; }, 15000, "a sync reply after another midnight"];
@@ -3659,7 +3654,8 @@ ShellRoot {
       });
       break;
     case 58:
-      if (!shell.appendOnOtherMonitor && !check(!view.rows.some(function(row) { return row.id === "t3"; }), "hidden again")) return;
+      if (shell.restoreCase === "unchanged" && !check(!view.rows.some(function(row) { return row.id === "t3"; }), "hidden again")) return;
+      if (shell.restoreCase === "settings" && !check(!view.fieldOpen && view.field.text === "", "opening after Search keeps both completed tasks out of Quick Add (" + view.field.text + ")")) return;
       // An add in flight is the shell's, not the popup's: sent on one
       // monitor, the popup closed, the other monitor's popup opened before
       // the reply shows the text as being added (no second add on Enter),
@@ -3670,19 +3666,35 @@ ShellRoot {
       view.openAdd();
       break;
     case 59:
-      one.prefs.save("afterAdd", "closeInput");
+      one.prefs.save("afterAdd", shell.restoreCase === "settings" ? "close" : "closeInput");
+      view.field.selectAll();
       for (var k of "Buy milk") ev.keyClickChar(k, Qt.NoModifier, -1);
       ev.keyClick(Qt.Key_Return, Qt.NoModifier, -1);
-      if (!check(view.addBusy && one.opened && view.fieldOpen, "Close input waits for the add on the first monitor")) return;
-      one.close();
-      two.open();
+      if (shell.restoreCase === "settings") {
+        if (!check(!one.opened && store.addPending, "Close panel leaves the add pending")) return;
+        var secondButton = shell.barButtons()[1];
+        shell.afterClose(function() {
+          ev.mouseClick(secondButton, secondButton.width / 2, secondButton.height / 2, Qt.RightButton, Qt.NoModifier, -1);
+        });
+      } else {
+        if (!check(view.addBusy && one.opened && view.fieldOpen, "Close input waits for the add on the first monitor")) return;
+        one.close();
+        two.open();
+      }
       break;
     case 60:
       var other = two.popup.bodyItem;
       if (!check(other.field.text === "Buy milk", "the other popup has the text (" + JSON.stringify(other.field.text) + ")")) return;
-      if (!check(other.addBusy && shell.find(other, "addSpinner").visible, "and shows it being added")) return;
-      if (shell.appendOnOtherMonitor) {
-        for (var k13 of " and eggs") ev.keyClickChar(k13, Qt.NoModifier, -1);
+      if (shell.restoreCase === "settings") {
+        ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1);
+        if (!check(!other.editingSettings && other.fieldOpen, "Back from Settings restores the pending draft")) return;
+        other.field.focusInput();
+        ev.keyClick(Qt.Key_End, Qt.NoModifier, -1);
+      }
+      if (!check(other.addBusy && shell.find(other, "addSpinner").visible, "the restored field shows the pending add")) return;
+      if (shell.restoreCase === "replace") other.field.selectAll();
+      if (shell.restoreCase !== "unchanged") {
+        for (var k13 of (shell.restoreCase === "replace" ? "Buy bread" : " and eggs")) ev.keyClickChar(k13, Qt.NoModifier, -1);
       }
       ev.keyClick(Qt.Key_Return, Qt.NoModifier, -1);
       shell.release("add");
@@ -3690,11 +3702,27 @@ ShellRoot {
     case 61:
       var second = two.popup.bodyItem;
       if (!check(shell.calls("add").length === shell.callsBefore + 1, "Enter on the other monitor added nothing more (" + JSON.stringify(shell.calls("add")) + ")")) return;
-      if (!check(two.opened && second.fieldOpen && second.fieldFocused && second.field.text === (shell.appendOnOtherMonitor ? "and eggs" : "") && store.addDraft === "", "the second monitor keeps its input, focus and any new text after the earlier reply")) return;
-      if (!shell.appendOnOtherMonitor) {
+      if (shell.restoreCase !== "replace" && !check(store.addDraft === "", "the confirmed text leaves the parked draft")) return;
+      var expectedDraft = {unchanged: "", append: "and eggs", replace: "Buy bread", settings: "and eggs"}[shell.restoreCase];
+      if (!check(two.opened && second.fieldOpen && second.fieldFocused && second.field.text === expectedDraft, "the restored input keeps its focus and next draft after confirmation (" + shell.restoreCase + ": " + second.field.text + ")")) return;
+      if (shell.restoreCase === "replace") {
+        // Finish the replacement, then close from Search. Reopening must not
+        // bring back the completed task once parked by the first monitor.
+        ev.keyClick(Qt.Key_Return, Qt.NoModifier, -1);
+        shell.step = 58;
+        shell.restoreCase = "settings";
+        wait.waitFor(function() { return !store.busy && !second.fieldOpen; }, 10000, function(added) {
+          if (!check(added && shell.calls("add").length === shell.callsBefore + 2, "the replacement task was confirmed")) return;
+          second.startSearch();
+          two.close();
+          one.open();
+        });
+        break;
+      }
+      if (shell.restoreCase !== "settings") {
         two.close();
         one.open();
-        shell.appendOnOtherMonitor = true;
+        shell.restoreCase = shell.restoreCase === "unchanged" ? "append" : "replace";
         shell.step = 58;
         break;
       }
@@ -5265,6 +5293,59 @@ def offscreen_copy(dest):
     return dest
 
 
+# A fresh shell measures the default dropdowns before any other panel has loaded its fonts.
+SETTINGS = r"""
+import QtQuick
+import Quickshell
+import "harness"
+import "plugin/preview" as Preview
+ShellRoot {
+  id: shell
+  MockBar { id: bar }
+  FloatingWindow {
+    implicitWidth: 1920; implicitHeight: 1080
+    ScreenSim { id: screen }
+  }
+  FoamyWait { id: wait }
+  Component { id: scene; Preview.Preview {} }
+  function label(item) {
+    if (item.visible && item.text === "Tasks left today" && item.truncated !== undefined) return item;
+    for (var child of item.children) {
+      var found = label(child);
+      if (found) return found;
+    }
+    return null;
+  }
+  function checkSize(preview, wide) {
+    preview.previewState = wide ? "wide-settings" : "settings";
+    wait.waitFor(function() {
+      var view = preview.popup.bodyItem;
+      return view && view.editingSettings && view.wide === wide && preview.popup.visible && label(view.settingsPage);
+    }, 5000, function(ready) {
+      if (!ready) { console.log("FOAMY FAIL no visible English bar count label in", preview.previewState); Qt.quit(); return; }
+      var text = label(preview.popup.bodyItem.settingsPage);
+      text.grabToImage(function() {
+        if (text.truncated) console.log("FOAMY FAIL", preview.previewState, "clips Tasks left today");
+        if (!wide) checkSize(preview, true);
+        else { console.log("FOAMY DONE settings labels"); Qt.quit(); }
+      });
+    });
+  }
+  Component.onCompleted: checkSize(scene.createObject(screen.content, {bar: bar, anchorItem: screen.anchor}), false)
+}
+"""
+
+
+def check_settings_labels(plugin_copy):
+    labels = harness.Run("4.5", SETTINGS, plugin=plugin_copy, language="en", prefix="foamy-todoist-settings-")
+    try:
+        labels.run(timeout=20)
+        if not labels.ok or labels.host_commands():
+            raise SystemExit(labels.log)
+    finally:
+        labels.cleanup()
+
+
 copy = Path(tempfile.mkdtemp(prefix="foamy-todoist-runtime-plugin-"))
 run = harness.Run(
     "4.5",
@@ -5274,6 +5355,7 @@ run = harness.Run(
     fakebin={"xdg-open": FAKE_OPENER, "todoist-open": FAKE_OPENER},
 )
 try:
+    check_settings_labels(copy / "plugin")
     (run.out / "reply-status.json").write_text(json.dumps({"ok": True, "state": "signed_out", "user": None}))
     run.env["FAKE_HELPER"] = FAKE_HELPER
     # One zone with an offset from UTC on every machine: the UTC due-date

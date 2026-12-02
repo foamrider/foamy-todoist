@@ -393,8 +393,6 @@ PanelKeyCatcher {
       // Search takes the field: an add draft in it is kept for when the
       // search ends (and for the next open, should the popup close first).
       searchDraft = fieldOpen ? addField.text : ""
-      if (searchDraft !== "")
-        store.addDraft = searchDraft
       searchHeldHeight = wide ? 0 : listHeight
       searching = true
       clearSuggest()
@@ -1335,6 +1333,7 @@ PanelKeyCatcher {
     // typed), or IPC `add`: the field open with the keys, the caret at the end.
     if (store.addDraft !== "") {
       addField.text = store.addDraft
+      trackSubmittedText()
       addField.cursorPosition = addField.text.length
     }
     // Read before addOnOpenUsed(), which clears it through the binding.
@@ -1352,9 +1351,8 @@ PanelKeyCatcher {
   function closed() {
     taskEditor.commit()
     store.flushCompletions()
-    // The add draft outlives the popup (search text never is one).
-    if (!searching)
-      store.addDraft = fieldOpen ? addField.text : ""
+    // Park the current draft on close. Search holds it separately from the query.
+    store.addDraft = searching ? searchDraft : fieldOpen ? addField.text : ""
     leaveSearch(false, false)
     fieldOpen = false
     clearSuggest()
