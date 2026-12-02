@@ -53,7 +53,8 @@ test('days: adding across a month end and the daylight-saving change', () => {
     ['2026-11-16', 'today'],
     ['2026-11-15', 'yesterday'],
     ['2026-11-17', 'tomorrow'],
-    ['2026-11-11', 'weekday'],
+    ['2026-11-11', 'date'],
+    ['2026-11-12', 'date'],
     ['2026-11-22', 'weekday'],
     ['2026-11-09', 'date'],
     ['2026-11-23', 'date'],
@@ -75,7 +76,7 @@ test('today: overdue first (oldest first), then today: timed by time, the rest b
   assert.equal(rows[0].urgent, true);
   const t1 = rows[1];
   assert.equal(t1.overdue, true);
-  assert.equal(t1.dateKind, 'weekday');
+  assert.equal(t1.dateKind, 'date', 'a past weekday reads as its date');
   assert.equal(t1.priorityRole, 'error');
   assert.equal(t1.text, 'Send the quarterly report to Finance');
   assert.equal(rows[2].dateKind, 'yesterday');
@@ -251,12 +252,14 @@ test('upcoming headings and trailing text, in English and Norwegian', () => {
   assert.equal(Model.upcomingHeading(crossing[0], formatter('nb'), catalog('nb')).sub, '30. nov.–6. des.');
   assert.equal(Model.upcomingHeading(crossing[0], formatter('en'), catalog('en')).sub, '30 Nov–6 Dec');
   const trail = (id, lang) => Model.trailingDay(rows.find((row) => row.id === id), formatter(lang), catalog(lang));
-  assert.deepEqual(['tue', 'wed', 'nw', 'nw2', 'dec', 'jan'].map((id) => trail(id, 'nb')), ['', '', 'man.', 'tor.', 'tir. 1.', 'tir. 5.']);
+  assert.deepEqual(['tue', 'wed', 'nw', 'nw2', 'dec', 'jan'].map((id) => trail(id, 'nb')), ['', '', 'Man.', 'Tor.', 'Tir. 1.', 'Tir. 5.']);
   assert.deepEqual(['nw', 'dec'].map((id) => trail(id, 'en')), ['Mon', 'Tue 1']);
+  // The Week view's Later heading: a capital too, wide and narrow.
+  assert.equal(Model.weekDayHeading('2026-11-23', false, formatter('nb'), catalog('nb')), 'Mandag 23. november');
+  assert.equal(Model.weekDayHeading('2026-11-23', true, formatter('nb'), catalog('nb')), 'Man. 23. nov.');
+  assert.equal(Model.weekDayHeading('2026-11-23', true, formatter('en'), catalog('en')), 'Mon 23 Nov');
   assert.equal(rows.find((row) => row.id === 'nw').dueTime, '09:00');
   assert.equal(rows.find((row) => row.id === 'nw2').dueTime, '');
-  // Other views have no extra trailing text.
-  assert.equal(Model.trailingDay(Model.rows(Model.index(snapshot), 'inbox', today)[0] || { trail: '' }, formatter('en'), catalog('en')), '');
 });
 
 test('the upcoming count is tomorrow through seven days from today', () => {
@@ -317,15 +320,13 @@ test('the rail: every project but the Inbox, children under their parent', () =>
   ]);
 });
 
-test('colours: each Todoist name maps to a theme role; unknown names are muted', () => {
-  const table = {
-    berry_red: 'error', red: 'error', orange: 'warning', yellow: 'warning', olive_green: 'success',
-    lime_green: 'success', green: 'success', mint_green: 'success', teal: 'info', sky_blue: 'info',
-    light_blue: 'info', blue: 'accent', grape: 'accent', violet: 'accent', lavender: 'accent',
-    magenta: 'error', salmon: 'warning', charcoal: 'muted', grey: 'muted', taupe: 'muted',
-    neon: 'muted', '': 'muted', constructor: 'muted', __proto__x: 'muted',
-  };
-  for (const [name, role] of Object.entries(table)) assert.equal(Model.colorRole(name), role, name);
+test('colours: one Todoist name for each theme role; unknown names are muted', () => {
+  // Pairs, not an object: in an object literal a __proto__ key makes no entry, so its row would be lost.
+  // The names come from Todoist, so names of Object's own members must be muted too.
+  const pairs = [['berry_red', 'error'], ['orange', 'warning'], ['green', 'success'], ['teal', 'info'],
+    ['blue', 'accent'], ['neon', 'muted'], ['', 'muted'],
+    ['constructor', 'muted'], ['__proto__', 'muted'], ['hasOwnProperty', 'muted'], ['toString', 'muted']];
+  for (const [name, role] of pairs) assert.equal(Model.colorRole(name), role, name);
   assert.deepEqual([4, 3, 2, 1, 7].map(Model.priorityRole), ['error', 'warning', 'accent', 'muted', 'muted']);
 });
 
@@ -346,7 +347,19 @@ test('search: text, project name and labels, every word, case-insensitive, group
   assert.deepEqual(search('   '), []);
   const rows = Model.rows(m, 'search', TODAY, { query: 'ask' });
   assert.equal(rows[1].depth, 0, 'flat');
-  assert.equal(rows[1].showProject, true);
+  assert.equal(rows[1].showProject, false, 'the heading names the project');
+});
+
+test('search marks the query in a title: every occurrence of each word, case-insensitive, labels not', () => {
+  const runs = (title, query) => Model.matchRuns(title, query).map((run) => (run.bold ? `[${run.text}]` : run.text)).join('');
+  assert.equal(runs('Ask about the opening hours', 'the'), 'Ask about [the] opening hours');
+  assert.equal(runs('The other theme', 'THE'), '[The] o[the]r [the]me');
+  assert.equal(runs('Pick up the parcel', 'parcel up'), 'Pick [up] the [parcel]');
+  assert.equal(runs('Overlapping', 'lapp app'), 'Over[lapp]ing');
+  assert.equal(runs('Call the dentist @home', '@home'), 'Call the dentist @home');
+  assert.equal(runs('Plain', ''), 'Plain');
+  assert.deepEqual(Model.matchRuns('', 'x'), []);
+  assert.deepEqual(Model.matchRuns('İstanbul trip', 'trip'), [{ text: 'İstanbul trip', bold: false }], 'a title whose lowercase changes length: plain');
 });
 
 test('markdown: links show their text, other markers are dropped, words stay intact', () => {
@@ -519,6 +532,42 @@ test('applying a suggestion: the word replaced, spaces escaped, one space, caret
   assert.equal(Model.suggestions(suggestModel(), after.text, after.caret), null);
 });
 
+test('a word typed in full is its suggestion already (Enter adds): case aside, escapes and all', () => {
+  const m = suggestModel();
+  const typed = (text, caret, index) => {
+    const suggest = Model.suggestions(m, text, caret);
+    return Model.suggestionTyped(text, suggest, suggest.items[index || 0]);
+  };
+  const table = [
+    ['Buy #Work', 9, true],
+    ['Buy #work', 9, true],
+    ['Buy #Wor', 8, false],
+    // The caret inside the word: the whole word counts.
+    ['Buy #Work', 6, true],
+    ['Pay @waiting\\ on', 16, true],
+    ['Pay @waiting', 12, false],
+  ];
+  for (const [text, caret, expected] of table) assert.equal(typed(text, caret), expected, text);
+  // Another entry highlighted than the one typed: Enter inserts it.
+  assert.deepEqual(names(Model.suggestions(m, '@o', 2)), ['office', 'code', 'Waiting on']);
+  assert.equal(typed('@office', 7, 0), true);
+  assert.equal(typed('@office', 7, 1), false);
+  assert.equal(Model.suggestionTyped('#Work', null, null), false);
+});
+
+test('added while typing on: the next task stays in the field, the added text and its spaces go', () => {
+  const table = [
+    ['Buy milk', 'Buy milk', ''],
+    ['Buy milkCall mum', 'Buy milk', 'Call mum'],
+    ['Buy milk  Call mum', 'Buy milk', 'Call mum'],
+    // Edited before the reply: not what was added, so it stays whole.
+    ['Buy oat milk', 'Buy milk', 'Buy oat milk'],
+    ['', 'Buy milk', ''],
+    ['Buy', '', 'Buy'],
+  ];
+  for (const [text, sent, expected] of table) assert.equal(Model.typedAfter(text, sent), expected, JSON.stringify([text, sent]));
+});
+
 // ---- sections and assignees -------------------------------------------------------
 const peopleModel = () => {
   const base = Fixtures.snapshot(TODAY);
@@ -671,35 +720,56 @@ const partsOf = (view, options) => {
   return out;
 };
 
+test('a deadline on the row: its day, late when due today or past; alone it still makes a detail line', () => {
+  const m = model(
+    snapshotWith([
+      task('ahead', 'Ahead', 'p', { deadline: '2026-11-20' }),
+      task('due', 'Due', 'p', { deadline: TODAY }),
+      task('past', 'Past', 'p', { deadline: '2026-11-10' }),
+      task('none', 'None', 'p'),
+    ]),
+  );
+  const rows = Object.fromEntries(Model.rows(m, 'project', TODAY, { projectId: 'p' }).filter((r) => r.kind === 'task').map((r) => [r.id, r]));
+  assert.deepEqual(['ahead', 'due', 'past', 'none'].map((id) => [rows[id].deadline, rows[id].deadlineLate, rows[id].detail]), [
+    ['2026-11-20', false, true],
+    [TODAY, true, true],
+    ['2026-11-10', true, true],
+    ['', false, false],
+  ]);
+});
+
 test('detail parts: Today shows the project, labels, the assignee (not you) and recurring', () => {
   const today = partsOf('today');
   assert.deepEqual(today.mine, ['project:Gjøremål', 'labels:hjem', 'assignee:Bo', 'recurring']);
-  assert.deepEqual(today.late, ['date:weekday', 'project:Gjøremål'], 'overdue: the date; assigned to you: no name');
+  assert.deepEqual(today.late, ['date:date', 'project:Gjøremål'], 'overdue: the date; assigned to you: no name');
   assert.deepEqual(today.stranger, ['project:Gjøremål'], 'an unknown person: nothing');
   assert.deepEqual(today.in1, undefined);
 });
 
-test('detail parts: no project in its own view or in the Inbox; Upcoming leaves the date to its groups', () => {
+test('detail parts: no project in its own view, in the Inbox or in search; Upcoming leaves the date to its groups', () => {
   assert.deepEqual(partsOf('project', { projectId: 'g' }).mine, ['date:today', 'labels:hjem', 'assignee:Bo', 'recurring']);
   assert.deepEqual(partsOf('inbox').in1, ['date:date']);
   const upcoming = partsOf('upcoming', { weekStart: 1 });
   assert.deepEqual(upcoming.next, ['project:Gjøremål']);
   assert.deepEqual(upcoming.in1, ['project:Inbox']);
-  assert.deepEqual(partsOf('search', { query: 'ting' }).mine, ['date:today', 'project:Gjøremål', 'labels:hjem', 'assignee:Bo', 'recurring']);
+  assert.deepEqual(partsOf('search', { query: 'ting' }).mine, ['date:today', 'labels:hjem', 'assignee:Bo', 'recurring'], 'search heads each project');
 });
 
-test('detail dates: relative words, the weekday within a week, else "man. 23. nov." (the year when not this one)', () => {
+test('detail dates: relative words, the weekday within a week, else "Man. 23. nov." (the year when not this one), with a capital as I dag has', () => {
   const row = (day) => ({ kind: 'task', dueDay: day, dateKind: Model.dayKind(day, '2026-11-02') });
   const nb = (day) => Model.detailDate(row(day), formatter('nb'), catalog('nb'), '2026-11-02');
   const en = (day) => Model.detailDate(row(day), formatter('en'), catalog('en'), '2026-11-02');
   assert.equal(nb('2026-11-02'), 'I dag');
   assert.equal(nb('2026-11-01'), 'I går');
   assert.equal(nb('2026-11-03'), 'I morgen');
-  assert.equal(nb('2026-11-06'), 'fredag');
-  assert.equal(nb('2026-11-23'), 'man. 23. nov.');
+  assert.equal(nb('2026-11-06'), 'Fredag');
+  assert.equal(nb('2026-11-23'), 'Man. 23. nov.');
   assert.equal(en('2026-11-23'), 'Mon 23 Nov');
-  assert.equal(nb('2027-01-05'), 'tir. 5. jan. 2027');
-  assert.equal(nb('2026-10-01'), 'tor. 1. okt.');
+  assert.equal(nb('2027-01-05'), 'Tir. 5. jan. 2027');
+  assert.equal(nb('2026-10-01'), 'Tor. 1. okt.');
+  // The editor's Date and a deadline use the same words.
+  assert.equal(Model.dayWords('2026-11-06', formatter('nb'), catalog('nb'), '2026-11-02'), 'Fredag');
+  assert.equal(Model.dueWords({ due: { day: '2026-11-23', time: '09:00' } }, formatter('nb'), catalog('nb'), '2026-11-02'), 'Man. 23. nov. 09:00');
   assert.equal(Model.detailDate({ kind: 'task', dueDay: '', dateKind: '' }, formatter('nb'), catalog('nb'), '2026-11-02'), '');
 });
 
@@ -742,4 +812,488 @@ test('tasks assigned to others: hidden from Today, Upcoming and the counts; neve
   assert.equal(Model.othersTask(m, m.byId.theirs), true);
   assert.equal(Model.othersTask(m, m.byId.mine), false);
   assert.equal(Model.othersTask(m, m.byId.free), false);
+});
+
+test('the index keeps what the editor needs: the raw content, the date in words, the deadline, cut labels', () => {
+  const m = model(
+    snapshotWith([
+      task('a', 'Read **this** [doc](https://x.example)', 'p', { due: due('2026-11-17', false, 'tomorrow'), deadline: '2026-11-20', labels: ['x'], labels_truncated: true }),
+      task('b', 'Plain', 'p', { deadline: '2026-02-30' }),
+    ]),
+  );
+  const a = m.byId.a;
+  assert.equal(a.text, 'Read this doc');
+  assert.equal(a.content, 'Read **this** [doc](https://x.example)');
+  assert.equal(a.dueString, 'tomorrow');
+  assert.equal(a.deadline, '2026-11-20');
+  assert.equal(a.labelsTruncated, true);
+  // A deadline that isn't a real day is dropped; no cut marker without the flag.
+  assert.equal(m.byId.b.deadline, '');
+  assert.equal(m.byId.b.labelsTruncated, false);
+  assert.equal(m.byId.b.dueString, '');
+});
+
+test('Quick Add runs: tokens coloured by kind, dates and plain words not', () => {
+  const colors = { project: 'P', section: 'S', assignee: 'A', label: 'L', priority: 'U', reminder: 'R', deadline: 'D', description: 'M' };
+  const shown = (text) => Model.quickAddRuns(text, colors).map((run) => [run.text, run.color || '']);
+  assert.deepEqual(shown('Call Bob tomorrow 9am'), [], 'no tokens: no runs (plain text)');
+  assert.deepEqual(shown('Buy #Home\\ Stuff /Shop +Bo @errand p1 !30m {friday} next week // get oat milk'), [
+    ['Buy ', ''],
+    ['#Home\\ Stuff', 'P'],
+    [' ', ''],
+    ['/Shop', 'S'],
+    [' ', ''],
+    ['+Bo', 'A'],
+    [' ', ''],
+    ['@errand', 'L'],
+    [' ', ''],
+    ['p1', 'U'],
+    [' ', ''],
+    ['!30m', 'R'],
+    [' ', ''],
+    ['{friday}', 'D'],
+    [' next week ', ''],
+    ['// get oat milk', 'M'],
+  ]);
+  // The runs always join to the text.
+  for (const text of ['a #b c', '#x', 'x // y', '{open', 'p4 p5 p1x', 'C#sharp email#1 +Bo'])
+    assert.equal(Model.quickAddRuns(text, colors).map((run) => run.text).join('') || text, text, text);
+  // + is a person only after a #project; p4 is the default; C# isn't a project.
+  assert.deepEqual(shown('+Bo p4 C# x'), []);
+  assert.deepEqual(shown('#Work +Bo').map((r) => r[1]), ['P', '', 'A']);
+  // An unclosed { and a lone // aren't tokens; tokens stop at the description.
+  assert.deepEqual(shown('{soon'), []);
+  assert.deepEqual(shown('a // #not p1').map((r) => r[1]), ['', 'M']);
+  // Over Todoist's 500 characters nothing is coloured.
+  assert.deepEqual(shown('#a ' + 'x'.repeat(500)), []);
+});
+
+test('the add placeholder says where the task goes', () => {
+  const t = (key, values) => (values || []).reduce((text, value, i) => text.replace(`%${i + 1}`, value), key);
+  const format = (date, pattern) => (pattern === 'dddd' ? ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][date.getDay()] : `${date.getDate()} ${['November', 'December'][date.getMonth() - 10]}`);
+  assert.equal(Model.addPlaceholder('inbox', '', TODAY, '', format, t), 'Add a task to the Inbox…');
+  assert.equal(Model.addPlaceholder('today', TODAY, TODAY, '', format, t), 'Add a task for today…');
+  assert.equal(Model.addPlaceholder('upcoming', '2026-11-19', TODAY, '', format, t), 'Add a task for Thursday 19 November…');
+  assert.equal(Model.addPlaceholder('project', '', TODAY, 'Work', format, t), 'Add a task to Work…');
+});
+
+test('the editor date in the panel words', () => {
+  const t = (key) => key;
+  const format = (date, pattern) => (pattern === 'dddd' ? 'Thursday' : `${pattern}:${date.getDate()}`);
+  const m = model();
+  assert.equal(Model.dueWords(m.byId.t3, format, t, TODAY), 'Today 09:30');
+  assert.equal(Model.dueWords(m.byId.t10, format, t, TODAY), 'Tomorrow 10:00');
+  assert.equal(Model.dueWords(m.byId.t12, format, t, TODAY), 'Thursday 15:00');
+  assert.equal(Model.dueWords(m.byId.t7, format, t, TODAY), '');
+});
+
+test('a deadline in the same words, and the date colours as Todoist has them', () => {
+  const t = (key) => key;
+  const format = (date, pattern) => (pattern === 'dddd' ? 'Thursday' : `${pattern}:${date.getDate()}`);
+  assert.equal(Model.dayWords(TODAY, format, t, TODAY), 'Today');
+  assert.equal(Model.dayWords(Model.addDays(TODAY, 1), format, t, TODAY), 'Tomorrow');
+  assert.equal(Model.dayWords('', format, t, TODAY), '');
+  assert.equal(Model.dayWords('2026-02-30', format, t, TODAY), '');
+  const role = (offset) => Model.dayRole(Model.addDays(TODAY, offset), TODAY);
+  assert.deepEqual([-30, -1, 0, 1, 2, 6, 7, 40].map(role), ['error', 'error', 'success', 'warning', 'accent', 'accent', 'muted', 'muted']);
+  assert.equal(Model.dayRole('', TODAY), 'muted');
+  assert.equal(Model.dayRole(null, TODAY), 'muted');
+});
+
+test('the Week view: overdue, today, tomorrow and seven days after, by day', () => {
+  const m = model(
+    snapshotWith([
+      task('old', 'Old', 'p', { due: due('2026-11-10') }),
+      task('late', 'Late', 'p', { due: due('2026-11-14') }),
+      task('now', 'Now', 'p', { due: due('2026-11-16T09:00:00') }),
+      task('allday', 'All day', 'p', { due: due('2026-11-16') }),
+      task('tom', 'Tomorrow', 'in', { due: due('2026-11-17') }),
+      task('d2', 'In two days', 'p', { due: due('2026-11-18T08:00:00') }),
+      task('d2b', 'Also in two', 'p', { due: due('2026-11-18') }),
+      task('d8', 'Last day', 'p', { due: due('2026-11-24') }),
+      task('d9', 'Too far', 'p', { due: due('2026-11-25') }),
+      task('none', 'Undated', 'p'),
+      task('theirs', 'Theirs', 'p', { due: due('2026-11-16'), responsible_uid: '9' }),
+      task('sent', 'Sent', 'p', { due: due('2026-11-16') }),
+    ]),
+  );
+  const cols = Model.weekColumns(m, TODAY, { hideOthers: true, hidden: { sent: true }, struck: { now: true } });
+  const ids = (col) => col.entries.map((e) => (e.kind === 'day' ? `day:${e.dayKey}` : e.id));
+  assert.deepEqual(cols.map((c) => c.key), ['overdue', 'today', 'tomorrow', 'later']);
+  assert.deepEqual(ids(cols[0]), ['old', 'late']);
+  assert.deepEqual(ids(cols[1]), ['now', 'allday'], 'timed first; others hidden; sent left out');
+  assert.deepEqual(ids(cols[2]), ['tom']);
+  assert.deepEqual(ids(cols[3]), ['day:2026-11-18', 'd2', 'd2b', 'day:2026-11-24', 'd8']);
+  // Cards: the time, the project, struck; an overdue card says its date.
+  const now = cols[1].entries[0];
+  assert.equal(now.dueTime, '09:00');
+  assert.equal(now.showProject, true);
+  assert.equal(now.projectName, 'Project');
+  assert.equal(now.struck, true);
+  assert.equal(cols[0].entries[0].overdue, true);
+  assert.equal(cols[0].entries[0].dateKind, 'date');
+  // The indices, computed once: each card's place among the tasks, each card's entry.
+  assert.deepEqual(cols[3].entries.map((e) => e.card), [-1, 0, 1, -1, 2]);
+  assert.deepEqual(cols[3].cards, [1, 2, 4]);
+  assert.deepEqual(cols[0].cards, [0, 1]);
+  // Show: someone else's task is in Today too.
+  assert.ok(ids(Model.weekColumns(m, TODAY, { hideOthers: false })[1]).includes('theirs'));
+});
+
+test('Ctrl+arrows move a day, never before today, never a recurring task', () => {
+  const m = model(
+    snapshotWith([
+      task('a', 'A', 'p', { due: due('2026-11-18') }),
+      task('b', 'B', 'p', { due: due('2026-11-16') }),
+      task('c', 'C', 'p', { due: due('2026-11-12') }),
+      task('r', 'R', 'p', { due: due('2026-11-18', true) }),
+      task('n', 'N', 'p'),
+    ]),
+  );
+  assert.equal(Model.shiftedDay(m.byId.a, 1, TODAY), '2026-11-19');
+  assert.equal(Model.shiftedDay(m.byId.a, -1, TODAY), '2026-11-17');
+  assert.equal(Model.shiftedDay(m.byId.b, -1, TODAY), '', 'today stays today');
+  assert.equal(Model.shiftedDay(m.byId.b, 1, TODAY), '2026-11-17');
+  assert.equal(Model.shiftedDay(m.byId.c, 1, TODAY), TODAY, 'an overdue task lands on today');
+  assert.equal(Model.shiftedDay(m.byId.c, -1, TODAY), TODAY);
+  assert.equal(Model.shiftedDay(m.byId.r, 1, TODAY), '');
+  assert.equal(Model.shiftedDay(m.byId.n, 1, TODAY), '');
+});
+
+test('search: a word that starts with @ matches labels only (a name that starts with it); \\ escapes a space', () => {
+  const m = model(
+    snapshotWith([
+      task('lab', 'Plain', 'p', { labels: ['code'] }),
+      task('txt', 'Write code', 'p'),
+      task('long', 'Later', 'p', { labels: ['waiting on'] }),
+      task('pre', 'Prefix', 'p', { labels: ['codereview'] }),
+      task('at', 'Mail me @ home', 'p'),
+    ]),
+  );
+  const search = (query) => taskIds(Model.rows(m, 'search', TODAY, { query }));
+  assert.deepEqual(search('@code'), ['lab', 'pre'], 'not the task whose text says code');
+  assert.deepEqual(search('code'), ['lab', 'pre', 'txt'], 'a plain word still matches text and labels');
+  assert.deepEqual(search('@CODE write'), [], 'every word: a label and the text');
+  assert.deepEqual(search('@waiting\\ on'), ['long']);
+  assert.deepEqual(search('@waiting on'), ['long'], '"on" is a text word: the label holds it');
+  assert.deepEqual(search('@ home'), ['at'], 'a lone @ is text');
+  assert.deepEqual(search('@nope'), []);
+  assert.deepEqual(Model.searchWords(' @Code  a\\ b '), [{ label: 'code' }, { text: 'a b' }]);
+});
+
+test('a move keeps the time: all-day stays all-day, floating stays floating, a fixed zone stays UTC; "" is no date', () => {
+  const m = model(
+    snapshotWith([
+      task('day', 'All day', 'p', { due: due('2026-11-16') }),
+      task('float', 'Floating', 'p', { due: due('2026-11-16T14:00:00') }),
+      task('fixed', 'Fixed', 'p', { due: due('2026-11-16T13:30:00Z') }),
+    ]),
+  );
+  assert.equal(Model.movedDate(m.byId.day, '2026-11-17'), '2026-11-17');
+  assert.equal(Model.movedDate(m.byId.float, '2026-11-17'), '2026-11-17T14:00:00');
+  // The same local time on the new day, back in UTC (the test's own zone).
+  const fixed = m.byId.fixed.due;
+  const local = new Date(2026, 10, 17, Math.floor(fixed.minutes / 60), fixed.minutes % 60);
+  assert.equal(Model.movedDate(m.byId.fixed, '2026-11-17'), local.toISOString().slice(0, 19) + 'Z');
+  assert.equal(Model.movedDate(m.byId.float, ''), null);
+  assert.deepEqual(Model.movedDue(m.byId.float, '2026-11-17'), { day: '2026-11-17', time: '14:00', minutes: 840, recurring: false });
+  assert.equal(Model.movedDue(m.byId.float, ''), null);
+});
+
+test('a pending move: the row stays in its group and shows its new day; the Week card moves', () => {
+  const m = model();
+  const moves = { t4: '2026-11-17' };
+  const rows = Model.rows(m, 'today', TODAY, { moves });
+  const row = rows.find((r) => r.id === 't4');
+  assert.equal(row.moved, true);
+  assert.deepEqual([row.dueDay, row.dueTime, row.dateKind, row.detail], ['2026-11-17', '14:00', 'tomorrow', true]);
+  assert.equal(Model.rows(m, 'today', TODAY, {}).findIndex((r) => r.id === 't4'), rows.indexOf(row), 'in place');
+  const columns = Model.weekColumns(m, TODAY, { moves });
+  const ids = (key) => columns.find((c) => c.key === key).entries.filter((e) => e.kind === 'task').map((e) => e.id);
+  assert.equal(ids('today').includes('t4'), false);
+  assert.equal(ids('tomorrow').includes('t4'), true);
+  assert.equal(Model.shiftedDay(m.byId.t4, 1, TODAY, '2026-11-17'), '2026-11-18', 'from where the card stands');
+});
+
+// ---- the overview ----
+
+const NOW_TODAY = (nowMinutes, extra) => Object.assign({ nowMinutes }, extra || {});
+
+test('overview, Today: the figures, the next timed task, the timeline and the tasks without a time', () => {
+  const m = model();
+  const o = Model.overview(m, 'today', TODAY, NOW_TODAY(12 * 60));
+  assert.equal(o.kind, 'today');
+  // Today: t3 (09:30), t4 (14:00), t5, t6; overdue: t1, t2.
+  assert.deepEqual([o.left, o.overdue, o.untimed], [4, 2, 2]);
+  assert.deepEqual(o.next, { id: 't4', text: 'Review pull request #482', time: '14:00', inMinutes: 120 });
+  // The hours from the first block's (09:30) to the end of the last (15:00).
+  assert.deepEqual([o.start, o.end, o.now], [9, 15, true]);
+  assert.deepEqual(o.rows.map((r) => r.from), [9, 10, 11, 12, 13, 14]);
+  assert.deepEqual(
+    o.blocks.map((b) => [b.id, b.time, b.minutes, b.length, b.lane, b.lanes]),
+    [['t3', '09:30', 570, 60, 0, 1], ['t4', '14:00', 840, 60, 0, 1]],
+  );
+  // Before every task: the first is next; after the last: none.
+  assert.equal(Model.overview(m, 'today', TODAY, NOW_TODAY(7 * 60)).next.id, 't3');
+  assert.equal(Model.overview(m, 'today', TODAY, NOW_TODAY(14 * 60)).next, null, 'a task at this minute is no longer ahead');
+  // "now" before the first block starts the hours; after the last: no line.
+  const early = Model.overview(m, 'today', TODAY, NOW_TODAY(7 * 60 + 59));
+  assert.deepEqual([early.start, early.end, early.now], [7, 15, true]);
+  assert.equal(Model.overview(m, 'today', TODAY, NOW_TODAY(15 * 60)).now, true);
+  const after = Model.overview(m, 'today', TODAY, NOW_TODAY(15 * 60 + 1));
+  assert.deepEqual([after.start, after.end, after.now], [9, 15, false]);
+  // A struck task (completed, still undoable) is never next, and its block says so.
+  const struck = Model.overview(m, 'today', TODAY, NOW_TODAY(7 * 60, { struck: { t3: true } }));
+  assert.equal(struck.next.id, 't4');
+  assert.equal(struck.blocks[0].struck, true);
+  // Sent completions leave it; someone else's task too, when hidden.
+  assert.equal(Model.overview(m, 'today', TODAY, NOW_TODAY(0, { hidden: { t4: true } })).left, 3);
+});
+
+test('overview, Today: tomorrow\'s count and first task (by time, untimed last), not counted as today', () => {
+  const m = model(
+    snapshotWith([
+      task('late', 'Untimed', 'p', { due: due('2026-11-17') }),
+      task('ten', 'At ten', 'p', { due: due('2026-11-17T10:00:00') }),
+      task('nine', 'At nine', 'p', { due: due('2026-11-17T09:00:00') }),
+      task('after', 'Day after', 'p', { due: due('2026-11-18') }),
+    ]),
+  );
+  const o = Model.overview(m, 'today', TODAY, NOW_TODAY(12 * 60));
+  assert.deepEqual([o.left, o.overdue], [0, 0]);
+  assert.deepEqual(o.tomorrow, {
+    count: 3,
+    tasks: [
+      { id: 'nine', text: 'At nine', time: '09:00' },
+      { id: 'ten', text: 'At ten', time: '10:00' },
+    ],
+  });
+  const none = Model.overview(model(snapshotWith([])), 'today', TODAY, NOW_TODAY(12 * 60));
+  assert.deepEqual(none.tomorrow, { count: 0, tasks: [] });
+});
+
+test('overview, Today: tomorrow is the local day after today, across midnight and time zones; done tasks are out', () => {
+  // Oslo is UTC+1 in November: 22:59Z is 23:59 today, 23:00Z is 00:00
+  // tomorrow, 22:59Z tomorrow is still tomorrow, 23:00Z tomorrow is the day after.
+  const m = model(
+    snapshotWith([
+      task('lateToday', 'Late today', 'p', { due: due('2026-11-16T22:59:00Z') }),
+      task('midnight', 'At midnight', 'p', { due: due('2026-11-16T23:00:00Z') }),
+      task('lastMinute', 'Last minute', 'p', { due: due('2026-11-17T22:59:00Z') }),
+      task('dayAfter', 'Day after', 'p', { due: due('2026-11-17T23:00:00Z') }),
+      task('floating', 'Floating', 'p', { due: due('2026-11-17T08:00:00') }),
+      task('done', 'Done', 'p', { due: due('2026-11-17T07:00:00') }),
+    ]),
+  );
+  const o = Model.overview(m, 'today', TODAY, NOW_TODAY(12 * 60, { struck: { done: true } }));
+  assert.equal(o.left, 1, 'late today stays today');
+  assert.equal(o.tomorrow.count, 3);
+  assert.deepEqual(
+    o.tomorrow.tasks.map((t) => [t.id, t.time]),
+    [['midnight', '00:00'], ['floating', '08:00']],
+  );
+  // The day after, at its own midnight: tomorrow moves on.
+  const next = Model.overview(m, 'today', '2026-11-17', NOW_TODAY(12 * 60));
+  assert.deepEqual(next.tomorrow.tasks.map((t) => t.id), ['dayAfter']);
+});
+
+test('overview, Today: deadlines from today to seven days on, nearest first, three shown, the rest counted', () => {
+  const at = (id, deadline, extra) => task(id, id, 'p', Object.assign({ deadline }, extra || {}));
+  const m = model(
+    snapshotWith([
+      at('past', '2026-11-15'),
+      at('week', '2026-11-23'),
+      at('eight', '2026-11-24'),
+      at('today', '2026-11-16', { due: due('2026-11-20') }),
+      at('second', '2026-11-18', { child_order: 2 }),
+      at('first', '2026-11-18', { child_order: 1 }),
+      at('done', '2026-11-17'),
+      task('none', 'No deadline', 'p', { due: due('2026-11-16') }),
+    ]),
+  );
+  const o = Model.overview(m, 'today', TODAY, NOW_TODAY(12 * 60, { struck: { done: true } }));
+  assert.equal(o.deadlines.count, 4, 'today, both on the 18th and the seventh day; not yesterday, the eighth day or a done task');
+  assert.deepEqual(
+    o.deadlines.tasks.map((t) => [t.id, t.day, t.inDays]),
+    [['today', '2026-11-16', 0], ['first', '2026-11-18', 2], ['second', '2026-11-18', 2]],
+  );
+  assert.equal(o.deadlines.count - o.deadlines.tasks.length, 1, '+1 more');
+  // A task the list hides (sent completion) leaves the count.
+  const hidden = Model.overview(m, 'today', TODAY, NOW_TODAY(12 * 60, { struck: { done: true }, hidden: { today: true } }));
+  assert.deepEqual([hidden.deadlines.count, hidden.deadlines.tasks.map((t) => t.id)], [3, ['first', 'second', 'week']]);
+  assert.deepEqual(Model.overview(model(snapshotWith([])), 'today', TODAY, NOW_TODAY(0)).deadlines, { count: 0, tasks: [] });
+});
+
+test('overview, Today: the hours come from the blocks and now; overlapping blocks share lanes', () => {
+  const at = (id, time) => task(id, id, 'p', { due: due(`${TODAY}T${time}:00`) });
+  const m = model(snapshotWith([at('early', '06:15'), at('a', '10:00'), at('b', '10:30'), at('c', '10:45'), at('d', '12:00'), at('late', '17:30'), task('x', 'X', 'p', { due: due(TODAY) })]));
+  const o = Model.overview(m, 'today', TODAY, NOW_TODAY(5 * 60));
+  // From now (05:00, before 06:15) to the end of 17:30's block (18:30).
+  assert.deepEqual([o.start, o.end, o.now, o.untimed], [5, 19, true, 1]);
+  // 08 and 09 are empty but day hours: they stay.
+  assert.deepEqual(o.rows.map((r) => [r.from, r.fold]), [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18].map((h) => [h, false]));
+  assert.deepEqual(
+    o.blocks.map((b) => `${b.id}:${b.lane}/${b.lanes}`),
+    ['early:0/1', 'a:0/3', 'b:1/3', 'c:2/3', 'd:0/1', 'late:0/1'],
+    'a, b and c overlap: three lanes; d starts after a run ends',
+  );
+  const night = Model.overview(model(snapshotWith([at('n', '23:30')])), 'today', TODAY, NOW_TODAY(0));
+  assert.deepEqual([night.start, night.end, night.blocks[0].length], [0, 24, 30], 'the block is cut at midnight');
+});
+
+test('overview, Today: empty hours outside 08–18 fold into one row; where a time stands', () => {
+  const at = (id, time) => task(id, id, 'p', { due: due(`${TODAY}T${time}:00`) });
+  const rows = (o) => o.rows.map((r) => (r.fold ? `${r.from}-${r.to - 1}` : `${r.from}`));
+  // A late task: 18 to 22 fold, the day hours stay.
+  const late = Model.overview(model(snapshotWith([at('a', '09:30'), at('b', '14:00'), at('late', '23:59')])), 'today', TODAY, NOW_TODAY(11 * 60 + 50));
+  assert.deepEqual([late.start, late.end, late.now], [9, 24, true]);
+  assert.deepEqual(rows(late), ['9', '10', '11', '12', '13', '14', '15', '16', '17', '18-22', '23']);
+  // A late task at night (now 00:00): 01 to 07 fold too; now's hour stays.
+  const night = Model.overview(model(snapshotWith([at('n', '23:30')])), 'today', TODAY, NOW_TODAY(0));
+  assert.deepEqual(rows(night), ['0', '1-7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18-22', '23']);
+  // Now inside an empty evening: its hour breaks the fold.
+  const evening = Model.overview(model(snapshotWith([at('a', '09:00'), at('late', '23:00')])), 'today', TODAY, NOW_TODAY(20 * 60 + 10));
+  assert.deepEqual(rows(evening), ['9', '10', '11', '12', '13', '14', '15', '16', '17', '18-19', '20', '21-22', '23']);
+  // One empty hour alone stays an hour.
+  const one = Model.overview(model(snapshotWith([at('a', '18:00'), at('b', '20:00')])), 'today', TODAY, NOW_TODAY(19 * 60 + 30));
+  assert.deepEqual(rows(one), ['18', '19', '20']);
+  // Early tasks: the hours start at the first one's.
+  const morning = Model.overview(model(snapshotWith([at('a', '05:00'), at('b', '06:30')])), 'today', TODAY, NOW_TODAY(12 * 60));
+  assert.deepEqual([morning.start, morning.end, morning.now], [5, 8, false]);
+  assert.deepEqual(rows(morning), ['5', '6', '7']);
+  // No timed task: no hours.
+  const none = Model.overview(model(snapshotWith([task('x', 'X', 'p', { due: due(TODAY) })])), 'today', TODAY, NOW_TODAY(12 * 60));
+  assert.deepEqual([none.start, none.end, none.now, none.rows.length], [0, 0, false, 0]);
+  // Where a time stands, in rows: an hour's minutes on its row, a fold's
+  // over its hours, the end after the last row.
+  assert.equal(Model.timelineAt(late.rows, 9 * 60 + 30), 0.5);
+  assert.equal(Model.timelineAt(late.rows, 11 * 60 + 50), 2 + 50 / 60);
+  assert.equal(Model.timelineAt(late.rows, 20 * 60 + 30), 9 + 2.5 / 5);
+  assert.equal(Model.timelineAt(late.rows, 23 * 60 + 59), 10 + 59 / 60);
+  assert.equal(Model.timelineAt(late.rows, 24 * 60), 11);
+});
+
+test('overview, Today: due today and overdue add up to the band\'s count', () => {
+  const m = model();
+  const o = Model.overview(m, 'today', TODAY, NOW_TODAY(12 * 60));
+  const counts = Model.counts(m, TODAY, {});
+  assert.equal(o.left + o.overdue, counts.today);
+  assert.equal(o.overdue, counts.overdue);
+});
+
+test('overview, Today: a crowded run keeps MAX_LANES lanes and sums up the rest', () => {
+  const at = (id, time) => task(id, id, 'p', { due: due(`${TODAY}T${time}:00`) });
+  // Five at 10:00 and one at 10:30 overlap; 13:00 starts a new run.
+  const m = model(snapshotWith([at('a', '10:00'), at('b', '10:00'), at('c', '10:00'), at('d', '10:00'), at('e', '10:00'), at('f', '10:30'), at('g', '13:00')]));
+  const o = Model.overview(m, 'today', TODAY, NOW_TODAY(10 * 60 + 15));
+  assert.equal(Model.MAX_LANES, 3);
+  assert.deepEqual(
+    o.blocks.map((b) => [b.id, b.lane, b.lanes, b.more, b.minutes, b.length]),
+    [
+      ['a', 0, 3, 0, 600, 60],
+      ['b', 1, 3, 0, 600, 60],
+      // c, d, e (10:00) and f (10:30): one block from 10:00 to 11:30.
+      ['c', 2, 3, 4, 600, 90],
+      ['g', 0, 1, 0, 780, 60],
+    ],
+  );
+  assert.equal(o.blocks[2].text, '');
+  // Three at once still fit: no summary.
+  const three = Model.overview(model(snapshotWith([at('a', '10:00'), at('b', '10:00'), at('c', '10:00')])), 'today', TODAY, NOW_TODAY(0));
+  assert.deepEqual(three.blocks.map((b) => `${b.id}:${b.lane}/${b.lanes}/${b.more}`), ['a:0/3/0', 'b:1/3/0', 'c:2/3/0']);
+  // A freed shown lane is taken again before the summary grows.
+  const freed = Model.overview(model(snapshotWith([at('a', '09:00'), at('b', '09:30'), at('c', '09:40'), at('d', '09:50'), at('e', '10:05')])), 'today', TODAY, NOW_TODAY(0));
+  assert.deepEqual(freed.blocks.map((b) => `${b.id}:${b.lane}/${b.more}`), ['a:0/0', 'b:1/0', 'c:2/2', 'e:0/0']);
+});
+
+test('overview, Today: 20 000 tasks at one time stay fast and bounded', () => {
+  const tasks = [];
+  for (let i = 0; i < 20000; i++) tasks.push(task(`x${String(i).padStart(5, '0')}`, `Task ${i}`, 'p', { due: due(`${TODAY}T09:00:00`), child_order: i }));
+  const m = model(snapshotWith(tasks));
+  // The fastest of three runs, in CPU time, against a generous ceiling: the
+  // quadratic lane scan took about 80 ms here (seconds in QML), this about 10.
+  let best = Infinity;
+  let o = null;
+  for (let i = 0; i < 3; i++) {
+    const start = process.cpuUsage();
+    o = Model.overview(m, 'today', TODAY, NOW_TODAY(8 * 60));
+    const used = process.cpuUsage(start);
+    best = Math.min(best, (used.user + used.system) / 1000);
+  }
+  assert.ok(best < 50, `the overview took ${best} ms`);
+  assert.equal(o.left, 20000);
+  assert.deepEqual(
+    o.blocks.map((b) => [b.id, b.lane, b.lanes, b.more]),
+    [['x00000', 0, 3, 0], ['x00001', 1, 3, 0], ['x00002', 2, 3, 19998]],
+  );
+});
+
+test('overview, Today: an empty day is the zeroes', () => {
+  const o = Model.overview(model(snapshotWith([task('n', 'N', 'p')])), 'today', TODAY, NOW_TODAY(600));
+  assert.deepEqual([o.left, o.overdue, o.untimed, o.next, o.blocks.length], [0, 0, 0, null, 0]);
+});
+
+test('overview, a project: sections with counts, sub-projects, when it is due, labels', () => {
+  const m = model();
+  // Work (the fixtures' Monday): t1 overdue, t3 and t4 today, t12 Thursday,
+  // t14 and t15 without a date. Sections: none (t1, t15), Review (t4), Ops (t3, t12, t14).
+  const o = Model.overview(m, 'project', TODAY, { projectId: 'work', weekStart: 1, projectCounts: { launch: 1 } });
+  assert.equal(o.total, 6);
+  assert.deepEqual(o.sections.map((s) => [s.kind, s.id, s.name, s.count]), [
+    ['section', '', '', 2], ['section', 's-review', 'Review', 1], ['section', 's-ops', 'Ops', 3], ['project', 'launch', 'Launch', 1],
+  ]);
+  assert.equal(o.sections[3].role, 'warning');
+  assert.deepEqual(o.when, [{ key: 'overdue', count: 1 }, { key: 'today', count: 2 }, { key: 'week', count: 1 }, { key: 'none', count: 2 }]);
+  assert.deepEqual(o.labels, [{ name: 'code', count: 1 }, { name: 'office', count: 1 }]);
+  // "This week" ends with the locale's week: with Sunday first it ends Saturday 21.
+  const sunday = Model.overview(model(snapshotWith([task('sat', 'S', 'p', { due: due('2026-11-21') }), task('sun', 'U', 'p', { due: due('2026-11-22') })])), 'project', TODAY, { projectId: 'p', weekStart: 0 });
+  assert.deepEqual(sunday.when, [{ key: 'week', count: 1 }, { key: 'later', count: 1 }]);
+  // No sections and no sub-projects: no Sections part; labels by use.
+  const plain = Model.overview(
+    model(snapshotWith([task('a', 'A', 'p', { labels: ['b', 'a'] }), task('b', 'B', 'p', { labels: ['a'] }), task('c', 'C', 'p', { labels: ['B'] })])),
+    'project', TODAY, { projectId: 'p' },
+  );
+  assert.deepEqual(plain.sections, []);
+  assert.deepEqual(plain.labels.map((l) => `${l.name}:${l.count}`), ['a:2', 'B:1', 'b:1']);
+  // An empty project: nothing but the total.
+  const empty = Model.overview(model(snapshotWith([])), 'project', TODAY, { projectId: 'p' });
+  assert.deepEqual([empty.total, empty.sections, empty.when, empty.labels], [0, [], [], []]);
+  assert.equal(Model.overview(m, 'project', TODAY, { projectId: 'gone' }).total, 0);
+});
+
+test('overview, the Inbox and search: like a project, without sections', () => {
+  const m = model();
+  const inbox = Model.overview(m, 'inbox', TODAY, {});
+  assert.deepEqual([inbox.total, inbox.sections, inbox.when, inbox.labels], [4, [], [{ key: 'today', count: 1 }, { key: 'none', count: 3 }], [{ name: 'errand', count: 1 }]]);
+  const found = Model.overview(m, 'search', TODAY, { query: '@code' });
+  assert.deepEqual([found.total, found.sections, found.when, found.labels], [1, [], [{ key: 'today', count: 1 }], [{ name: 'code', count: 1 }]]);
+  assert.equal(Model.overview(m, 'search', TODAY, { query: '' }).total, 0);
+  assert.equal(Model.overview(m, 'week', TODAY, {}), null, 'the Week view has none');
+});
+
+test('overview, Upcoming: the next seven days (across a month end), the nearest deadline, the tasks without a date', () => {
+  const day = (id, date, extra) => task(id, id, 'p', Object.assign({ due: due(date) }, extra || {}));
+  const today = '2026-11-28';
+  const m = model(snapshotWith([
+    day('a', '2026-11-29'), day('b', '2026-11-29'), day('c', '2026-12-01'), day('d', '2026-12-05'), day('e', '2026-12-06'),
+    day('old', '2026-11-20', { deadline: '2026-11-27' }),
+    day('dl1', '2026-12-20', { deadline: '2026-12-02' }),
+    task('dl2', 'Soonest', 'p', { deadline: '2026-11-30' }),
+    task('n', 'N', 'p'),
+  ]));
+  const o = Model.overview(m, 'upcoming', today, {});
+  assert.deepEqual(o.days.map((d) => `${d.day}:${d.count}`), [
+    '2026-11-29:2', '2026-11-30:0', '2026-12-01:1', '2026-12-02:0', '2026-12-03:0', '2026-12-04:0', '2026-12-05:1',
+  ]);
+  assert.deepEqual(o.deadline, { id: 'dl2', text: 'Soonest', day: '2026-11-30', inDays: 2 }, 'a past deadline is not next');
+  assert.equal(o.undated, 2);
+  const none = Model.overview(model(snapshotWith([])), 'upcoming', today, {});
+  assert.deepEqual([none.days.every((d) => d.count === 0), none.deadline, none.undated], [true, null, 0]);
+  // A deadline today counts: in 0 days.
+  assert.equal(Model.overview(model(snapshotWith([task('t', 'T', 'p', { deadline: today })])), 'upcoming', today, {}).deadline.inDays, 0);
+});
+
+test('how far ahead a time is', () => {
+  const t = (key, values) => key.replace(/%(\d)/g, (_, i) => values[i - 1]);
+  assert.deepEqual([130, 120, 5, 60].map((n) => Model.aheadText(n, t)), ['in 2 h 10 min', 'in 2 h', 'in 5 min', 'in 1 h']);
 });

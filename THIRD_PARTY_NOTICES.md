@@ -12,9 +12,9 @@ How the lists are made:
 
 ## `foamy-todoist-helper`
 
-- `bin/aarch64/foamy-todoist-helper`: sha256 `306d22f9dd6ad496de22143eb2c8dbd80f2f9e14c50bc2ffc83711dd86c60c81`
-- `bin/x86_64/foamy-todoist-helper`: sha256 `5cbe40d4c82a51619a30632fd578496dd82d22c23fca78269eefbf350be94eb5`
-- `native/native.pin`: source `0a31e1c1d5968591585ee7de7e0dfc520d5d8cc15884c20fb119eb37fbfbe3c1`, toolchain 1.99.1
+- `bin/aarch64/foamy-todoist-helper`: sha256 `986cdc2f844de7d86bd81a2b15531b4baeb0c034aecfde1ca5e137a39e184d0f`
+- `bin/x86_64/foamy-todoist-helper`: sha256 `084b34863ef4df8636794945a18c8083b45d3ca91ba66b45ea71175c86f49b02`
+- `native/native.pin`: source `6efa60d66d684492102e1f6b7a527f2ca36d732ca4bb4ecb6e45455196af77de`, toolchain 1.99.1
 
 ### Crates linked into `foamy-todoist-helper`
 
@@ -57,7 +57,7 @@ First-party crates (not third-party code, listed for completeness):
 
 | Crate | Version | Source | License | Arches | Notices |
 |---|---|---|---|---|---|
-| foamy-helper | 0.1.2 | `kit/rust/foamy-helper/` (foamy-kit, vendored) | MIT | both | [N7](#n7) |
+| foamy-helper | 0.1.3 | `kit/rust/foamy-helper/` (foamy-kit, vendored) | MIT | both | [N7](#n7) |
 | foamy-todoist-helper | 0.1.0 | `native/` (this plugin) | MIT | both | `LICENSE` |
 
 ### Toolchain code linked into `foamy-todoist-helper`
@@ -426,7 +426,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### N7
 
-Shipped by: foamy-helper 0.1.2 (foamy-kit's LICENSE).
+Shipped by: foamy-helper 0.1.3 (foamy-kit's LICENSE).
 
 ```text
 MIT License

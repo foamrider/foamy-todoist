@@ -65,6 +65,17 @@ function priorityRole(priority) {
   return priority === 4 ? "error" : priority === 3 ? "warning" : priority === 2 ? "accent" : "muted"
 }
 
+// The completion ring by priority, so the priority reads by more than its
+// hue: p1 a thicker, filled ring, p4 a thin, empty one ({border px, fill
+// alpha at rest}; hover adds RING_HOVER). Completed, the ring is filled
+// with its colour (RING_DONE): that colour reads 4.5:1 on the background,
+// so the background's colour, the check's ink, reads as well on the fill.
+var RING_HOVER = 0.16
+var RING_DONE = 1
+function ringLook(priority) {
+  return priority === 4 ? { border: 2, fill: 0.4 } : priority === 1 ? { border: 1, fill: 0 } : { border: 1.5, fill: 0.12 }
+}
+
 // ---- days -------------------------------------------------------------------
 
 function pad(n) {
@@ -85,6 +96,13 @@ function addDays(key, days) {
   var date = dayDate(key)
   date.setDate(date.getDate() + days)
   return dayKey(date)
+}
+
+// A real calendar day as "YYYY-MM-DD" (no 30 February).
+function validDate(text) {
+  if (typeof text !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(text))
+    return false
+  return dayKey(dayDate(text)) === text
 }
 
 // Whole days from `from` to `to` (both keys).
@@ -126,7 +144,9 @@ function dayKind(key, today) {
     return "yesterday"
   if (days === 1)
     return "tomorrow"
-  return Math.abs(days) < 7 ? "weekday" : "date"
+  // Only the coming days by weekday: last Friday reads as its date, so it
+  // never looks like next Friday.
+  return days > 0 && days < 7 ? "weekday" : "date"
 }
 
 // ---- text -------------------------------------------------------------------
@@ -201,7 +221,17 @@ function index(snapshot) {
       }),
       order: Number(raw.child_order) || 0,
       dayOrder: Number(raw.day_order) || 0,
-      responsible: validId(raw.responsible_uid) ? raw.responsible_uid : ""
+      responsible: validId(raw.responsible_uid) ? raw.responsible_uid : "",
+      // For the editor: the content as Todoist has it (Markdown and all),
+      // the date in Todoist's words, the deadline, and whether the helper
+      // cut the labels (then they can't be edited here).
+      content: raw.content,
+      dueString: raw.due && typeof raw.due.string === "string" ? raw.due.string : "",
+      // Todoist's own due date ("YYYY-MM-DD", with "THH:MM:SS", or "…Z"),
+      // which a move keeps the shape and time of.
+      dueDate: raw.due && typeof raw.due.date === "string" ? raw.due.date : "",
+      deadline: validDate(raw.deadline) ? raw.deadline : "",
+      labelsTruncated: raw.labels_truncated === true
     }
     tasks.push(task)
     byId[task.id] = task
@@ -292,6 +322,12 @@ function labelList(personal, tasks) {
 
 var MAX_SUGGESTIONS = 6
 
+// Whether text[at] is whitespace that ends a Quick Add word: a space
+// escaped as `\ ` belongs to the word (`#My\ Project` is one name).
+function breaksWord(text, at) {
+  return /\s/.test(text.charAt(at)) && text.charAt(at - 1) !== "\\"
+}
+
 // The word at the caret when it is a Quick Add `#project` or `@label`: the
 // trigger at the start or after whitespace, then up to the caret (an
 // escaped space, `\ `, belongs to the word). {kind, start, end, query,
@@ -301,18 +337,15 @@ var MAX_SUGGESTIONS = 6
 function suggestions(model, text, caret) {
   if (typeof text !== "string" || !(caret > 0) || caret > text.length)
     return null
-  var unescapedSpace = function (at) {
-    return /\s/.test(text.charAt(at)) && text.charAt(at - 1) !== "\\"
-  }
   var start = caret
-  while (start > 0 && !unescapedSpace(start - 1))
+  while (start > 0 && !breaksWord(text, start - 1))
     start--
   var trigger = text.charAt(start)
   var kind = { "#": "project", "@": "label", "/": "section", "+": "assignee" }[trigger]
   if (!kind)
     return null
   var end = caret
-  while (end < text.length && !unescapedSpace(end))
+  while (end < text.length && !breaksWord(text, end))
     end++
   var query = text.slice(start + 1, caret).replace(/\\ /g, " ")
   var pool
@@ -393,10 +426,130 @@ function matchNames(pool, query) {
 // Add reads them), then one space (unless one follows already); the caret
 // after that space.
 function applySuggestion(text, start, end, item) {
-  var token = ({ project: "#", label: "@", section: "/", assignee: "+" })[item.kind] + item.name.replace(/ /g, "\\ ")
+  var token = suggestionToken(item)
   var rest = text.slice(end)
   var spaced = /^\s/.test(rest) ? rest : " " + rest
   return { text: text.slice(0, start) + token + spaced, caret: start + token.length + 1 }
+}
+
+// The text an entry puts in the field.
+function suggestionToken(item) {
+  return ({ project: "#", label: "@", section: "/", assignee: "+" })[item.kind] + item.name.replace(/ /g, "\\ ")
+}
+
+// Whether the word at the caret (`suggest`, as suggestions() gives it)
+// already is `item` as applySuggestion would put it, ignoring case: "#home"
+// typed in full for Home. Inserting it would only put it back, so Enter adds.
+function suggestionTyped(text, suggest, item) {
+  return !!suggest && !!item && text.slice(suggest.start, suggest.end).toLowerCase() === suggestionToken(item).toLowerCase()
+}
+
+// The add field's text once Todoist has `sent`: what was typed after it
+// (the field stays open for the next task), its leading spaces dropped;
+// text that no longer starts with `sent` is someone's edit and stays whole.
+function typedAfter(text, sent) {
+  return sent !== "" && text.startsWith(sent) ? text.slice(sent.length).replace(/^\s+/, "") : text
+}
+
+// ---- Quick Add tokens (the add field's colours) ---------------------------------
+// The rules are Foamy Menu's (core/TodoistInput.js, tokens and runs), with
+// this file's word rule. Dates are Todoist's to read, in the account's
+// language, so they are never coloured here.
+
+// Todoist's limit; over it nothing is coloured, so a long paste can't
+// build thousands of runs on the UI thread.
+var MAX_TEXT = 500
+
+// Where " // description" starts: `//` at the start or after whitespace,
+// followed by whitespace or the end; -1 without one.
+function descriptionStart(text) {
+  var found = /(^|\s)\/\/(?=\s|$)/.exec(text)
+  return found ? found.index + found[1].length : -1
+}
+
+// The Quick Add tokens in `text`, in order: {kind, start, end}. Kinds:
+// project (#name), section (/name), label (@name), assignee (+name, only
+// after a #project), priority (p1–p3; p4 is the default and stays plain),
+// reminder (!text), deadline ({text}, braces closed) and description
+// (" // text" to the end). A token starts at the start or after whitespace.
+function quickAddTokens(text) {
+  var s = String(text || "")
+  var out = []
+  if (s.length > MAX_TEXT)
+    return out
+  var description = descriptionStart(s)
+  var limit = description >= 0 ? description : s.length
+  var projectSeen = false
+  var i = 0
+  while (i < limit) {
+    if (/\s/.test(s.charAt(i))) {
+      i++
+      continue
+    }
+    var end = i
+    while (end < limit && !breaksWord(s, end))
+      end++
+    var word = s.slice(i, end)
+    var first = word.charAt(0)
+    if (first === "{") {
+      var close = s.indexOf("}", i + 1)
+      if (close > i + 1 && close < limit) {
+        out.push({ kind: "deadline", start: i, end: close + 1 })
+        i = close + 1
+        continue
+      }
+    } else if (word.length > 1 && (first === "#" || first === "/" || first === "@" || (first === "+" && projectSeen))) {
+      var kind = { "#": "project", "/": "section", "@": "label", "+": "assignee" }[first]
+      out.push({ kind: kind, start: i, end: end })
+      if (kind === "project")
+        projectSeen = true
+    } else if (/^p[1-3]$/.test(word)) {
+      out.push({ kind: "priority", start: i, end: end })
+    } else if (word.length > 1 && first === "!") {
+      out.push({ kind: "reminder", start: i, end: end })
+    }
+    i = end
+  }
+  if (description >= 0)
+    out.push({ kind: "description", start: description, end: s.length })
+  return out
+}
+
+// The text as SafeTextField runs, [{text, color}]: each token in
+// `colors[kind]`, the text between them plain (no colour: the field's
+// own). [] without tokens, so the field draws plain text.
+function quickAddRuns(text, colors) {
+  var s = String(text || "")
+  var list = quickAddTokens(s)
+  if (!list.length)
+    return []
+  var out = []
+  var at = 0
+  list.forEach(function (token) {
+    if (token.start > at)
+      out.push({ text: s.slice(at, token.start) })
+    out.push({ text: s.slice(token.start, token.end), color: colors ? colors[token.kind] : undefined })
+    at = token.end
+  })
+  if (at < s.length)
+    out.push({ text: s.slice(at) })
+  return out
+}
+
+// The add field's placeholder: where the task goes (the view's project or
+// date applies when the text names none). `format` is the locale's date
+// formatting, `t` the catalog.
+var PLACEHOLDER_KEYS = ["Add a task to the Inbox…", "Add a task for today…", "Add a task for %1…", "Add a task to %1…"]
+function addPlaceholder(view, day, today, projectName, format, t) {
+  if (view === "project" && projectName)
+    return t("Add a task to %1…", [projectName])
+  if (day && day === today)
+    return t("Add a task for today…")
+  if (day) {
+    var date = dayDate(day)
+    return t("Add a task for %1…", [format(date, "dddd") + " " + format(date, t("d MMMM"))])
+  }
+  return t("Add a task to the Inbox…")
 }
 
 // ---- ordering -----------------------------------------------------------------
@@ -539,14 +692,23 @@ function counts(model, today, options) {
 
 // One list row. `kind`: "header" (a section or day title, not a cursor
 // stop), "fold" (Upcoming's folded Overdue row, a stop) or "task".
-function taskRow(model, entry, today, view, struck, unconfirmed) {
+// `options`: struck and unconfirmed ({id: true}), moves ({id: day}, a
+// move waiting for its undo window or its reply: the row stays where it
+// is and shows its new day, "" for no date).
+function taskRow(model, entry, today, view, options) {
   var task = entry.task
   var project = model.projects[task.projectId]
-  var due = task.due
-  var showDate = !!due && (view === "inbox" || view === "project" || view === "search" || due.day < today)
-  // The project everywhere but its own view; in the Inbox only for a task
-  // from elsewhere (which the Inbox view doesn't list).
-  var showProject = !!project && view !== "project" && (view !== "inbox" || task.projectId !== model.inboxId)
+  var struck = options && options.struck
+  var unconfirmed = options && options.unconfirmed
+  var moves = options && options.moves
+  var moved = has(moves, task.id)
+  // A moved row shows its new date wherever it stands.
+  var due = moved ? movedDue(task, moves[task.id]) : task.due
+  var showDate = !!due && (moved || view === "inbox" || view === "project" || view === "search" || due.day < today)
+  // The project everywhere but its own view and search (which heads each
+  // project's results with its name); in the Inbox only for a task from
+  // elsewhere (which the Inbox view doesn't list).
+  var showProject = !!project && view !== "project" && view !== "search" && (view !== "inbox" || task.projectId !== model.inboxId)
   // Assigned to someone else: their first name (an unknown id: nothing).
   var userId = model.user && model.user.id
   var person = task.responsible && task.responsible !== userId && has(model.people, task.responsible) ? model.people[task.responsible] : null
@@ -562,11 +724,17 @@ function taskRow(model, entry, today, view, struck, unconfirmed) {
     dueTime: due ? due.time : "",
     dateKind: showDate ? dayKind(due.day, today) : "",
     overdue: !!due && due.day < today,
+    moved: moved,
+    // The deadline on the line (a day, "" for none) and whether it is due
+    // or past; the minute of a time today, for its tone.
+    deadline: task.deadline,
+    deadlineLate: task.deadline !== "" && task.deadline <= today,
+    dueMinutes: due ? due.minutes : -1,
     recurring: !!due && due.recurring,
     showProject: showProject,
     assignee: person ? person.name.split(/\s+/)[0] : "",
     // A second line (date, project, labels, recurring) under the text.
-    detail: showDate || showProject || task.labels.length > 0 || !!person || (!!due && due.recurring),
+    detail: showDate || moved || task.deadline !== "" || showProject || task.labels.length > 0 || !!person || (!!due && due.recurring),
     projectName: project ? project.name : "",
     projectRole: project ? colorRole(project.color) : "muted",
     labels: task.labels,
@@ -619,13 +787,12 @@ function projectRows(model, projectId, today, view, options) {
   var tasks = visibleTasks(model, options, function (task) {
     return task.projectId === projectId
   })
-  var struck = options && options.struck
   var rows = []
   projectGroups(model, projectId, tasks).forEach(function (group) {
     if (group.section)
       rows.push(header("section:" + group.section.id, group.section.name, group.entries.length))
     group.entries.forEach(function (entry) {
-      rows.push(taskRow(model, entry, today, view, struck, options && options.unconfirmed))
+      rows.push(taskRow(model, entry, today, view, options))
     })
   })
   return rows
@@ -640,10 +807,9 @@ function rows(model, view, today, options) {
   // to others when asked; a project view and search show every task.
   if (view === "today" || view === "upcoming" || view === "inbox")
     options = Object.assign({}, options, { personalView: true })
-  var struck = options && options.struck
   var flat = function (list) {
     return list.map(function (task) {
-      return taskRow(model, { task: task, depth: 0 }, today, view, struck, options && options.unconfirmed)
+      return taskRow(model, { task: task, depth: 0 }, today, view, options)
     })
   }
   if (view === "inbox")
@@ -659,7 +825,7 @@ function rows(model, view, today, options) {
     }).sort(byDay)
     var out = []
     if (overdue.length)
-      out = out.concat([header("overdue", "overdue", overdue.length, { urgent: true })], flat(overdue))
+      out = out.concat([header("overdue", "overdue", overdue.length, { urgent: true, moveAll: true })], flat(overdue))
     if (due.length && overdue.length)
       out.push(header("today", "today", due.length))
     return out.concat(flat(due))
@@ -679,9 +845,7 @@ function rows(model, view, today, options) {
 // calendar week, "later" for the rest of this month after that (key:
 // "YYYY-MM"), then one "month" per month (key: "YYYY-MM").
 function upcomingGroup(day, today, weekStart) {
-  var start = ((Number(weekStart) % 7) + 7) % 7
-  var sinceStart = (dayDate(today).getDay() - start + 7) % 7
-  var weekEnd = addDays(today, 6 - sinceStart)
+  var weekEnd = weekEndOf(today, weekStart)
   // Tomorrow is always a day of its own, also on the week's last day.
   if (day <= weekEnd || day === addDays(today, 1))
     return { group: "day", key: day }
@@ -690,6 +854,13 @@ function upcomingGroup(day, today, weekStart) {
   if (day.slice(0, 7) === today.slice(0, 7))
     return { group: "later", key: day.slice(0, 7) }
   return { group: "month", key: day.slice(0, 7) }
+}
+
+// The last day of the calendar week `today` is in, for the locale's first
+// day of the week (`weekStart`, 0 = Sunday).
+function weekEndOf(today, weekStart) {
+  var start = ((Number(weekStart) % 7) + 7) % 7
+  return addDays(today, 6 - (dayDate(today).getDay() - start + 7) % 7)
 }
 
 // Upcoming: the folded Overdue row, then the groups in order, each with a
@@ -725,7 +896,7 @@ function upcomingRows(model, today, options, flat) {
   order.sort(function (a, b) {
     return rank[groups[a].group] - rank[groups[b].group] || compare(groups[a].key, groups[b].key)
   })
-  var weekEnd = addDays(today, 6 - (dayDate(today).getDay() - (((Number(weekStart) % 7) + 7) % 7) + 7) % 7)
+  var weekEnd = weekEndOf(today, weekStart)
   var trail = { day: "", week: "weekday", later: "weekdayDate", month: "weekdayDate" }
   order.forEach(function (key) {
     var entry = groups[key]
@@ -751,6 +922,462 @@ function upcomingRows(model, today, options, flat) {
     })
   })
   return result
+}
+
+// ---- the Week view (Wide) --------------------------------------------------------
+
+// Four columns, [{key, entries, cards}]: "overdue" (oldest first), "today",
+// "tomorrow" and "later", the seven days after tomorrow, each day under a
+// heading ({kind: "day", key, dayKey}). The tasks are rows as in the list
+// (taskRow, view "week": the project, an overdue task's date, the time),
+// with the personal filter of Today and Upcoming.
+function weekColumns(model, today, options) {
+  options = Object.assign({}, options, { personalView: true })
+  var card = function (task) {
+    return taskRow(model, { task: task, depth: 0 }, today, "week", options)
+  }
+  // A card stands on the day a pending move gives it (Ctrl+←/→).
+  var moves = options.moves
+  var dayOf = function (task) {
+    var due = has(moves, task.id) ? movedDue(task, moves[task.id]) : task.due
+    return due ? due.day : ""
+  }
+  var dueOn = function (test) {
+    return visibleTasks(model, options, function (task) {
+      var day = dayOf(task)
+      return day !== "" && test(day)
+    })
+  }
+  var byMovedDay = function (a, b) {
+    return compare(dayOf(a), dayOf(b)) || byDay(a, b)
+  }
+  var tomorrow = addDays(today, 1)
+  var last = addDays(today, 8)
+  var later = []
+  var heading = ""
+  dueOn(function (day) {
+    return day > tomorrow && day <= last
+  }).sort(byMovedDay).forEach(function (task) {
+    if (dayOf(task) !== heading) {
+      heading = dayOf(task)
+      later.push({ kind: "day", key: "day:" + heading, dayKey: heading })
+    }
+    later.push(card(task))
+  })
+  return [
+    weekColumn("overdue", dueOn(function (day) {
+      return day < today
+    }).sort(byMovedDay).map(card)),
+    weekColumn("today", dueOn(function (day) {
+      return day === today
+    }).sort(byDay).map(card)),
+    weekColumn("tomorrow", dueOn(function (day) {
+      return day === tomorrow
+    }).sort(byDay).map(card)),
+    weekColumn("later", later)
+  ]
+}
+// A column's indices, computed once: each card's `card` (its place among
+// the column's tasks, headings left out; -1 on a heading), and `cards`,
+// each card's entry, so the view finds an entry without searching.
+function weekColumn(key, entries) {
+  var cards = []
+  entries.forEach(function (entry, index) {
+    if (entry.kind === "task") {
+      entry.card = cards.length
+      cards.push(index)
+    } else
+      entry.card = -1
+  })
+  return { key: key, entries: entries, cards: cards }
+}
+
+// Ctrl+←/→ in the Week view: the task's day moved by `delta` days, never
+// before today (an overdue task lands on today); "" when it can't move: no
+// date, recurring (as `t`), or nothing would change.
+// `from`: the day it stands on now (a pending move's), else its due day.
+function shiftedDay(task, delta, today, from) {
+  if (!task || !task.due || task.due.recurring)
+    return ""
+  var start = from || task.due.day
+  var day = addDays(start, delta)
+  if (day < today)
+    day = today
+  return day === start ? "" : day
+}
+
+// A task's due as a move to `day` leaves it ({day, time, minutes,
+// recurring}, as dueOf): the time stays; "" is no date (null).
+function movedDue(task, day) {
+  if (day === "")
+    return null
+  var due = task.due
+  return due ? { day: day, time: due.time, minutes: due.minutes, recurring: due.recurring } : { day: day, time: "", minutes: -1, recurring: false }
+}
+
+// The date `apply`'s `due` sends for a move to `day` (null: no date), in
+// Todoist's shape: all-day stays all-day; a time stays the same local
+// time, floating or (a fixed zone, "…Z") as UTC.
+function movedDate(task, day) {
+  if (day === "")
+    return null
+  var raw = task && task.dueDate || ""
+  if (raw.length <= 10)
+    return day
+  if (!raw.endsWith("Z"))
+    return day + raw.slice(10)
+  var local = dayDate(day)
+  local.setHours(task.due.minutes >= 0 ? Math.floor(task.due.minutes / 60) : 0, task.due.minutes >= 0 ? task.due.minutes % 60 : 0, 0, 0)
+  return local.toISOString().slice(0, 19) + "Z"
+}
+
+// ---- the overview (Wide's pane while no task is selected) -------------------------
+// One summary of the current view, from the same snapshot and filters as
+// its list, each in one pass over the view's tasks. Built only while it
+// shows (TodoView).
+
+// Today's timeline covers the hours its blocks and "now" need (todayOverview);
+// a task's block is BLOCK_MINUTES long (its time has no end in Todoist).
+// Empty hours outside the day hours (FOLD_BEFORE to FOLD_FROM) fold into one
+// row, so one late or early task doesn't stretch the timeline.
+var FOLD_BEFORE = 8
+var FOLD_FROM = 18
+var BLOCK_MINUTES = 60
+// At most this many blocks side by side: a timeline can't show thousands,
+// and a lane keeps room to click (the rest are summed up, todayOverview).
+var MAX_LANES = 3
+// Today's deadlines: today and the next seven days, three rows at most;
+// tomorrow's first two tasks (the rest are counted).
+var DEADLINE_DAYS = 7
+var DEADLINE_ROWS = 3
+var TOMORROW_ROWS = 2
+
+// Today (the personal tasks due today or before): {kind: "today", left
+// (due today), overdue, untimed (due today without a time), next (the
+// first timed task after `options.nowMinutes` that isn't struck: {id,
+// text, time, inMinutes}, or null), start and end (the timeline's hours:
+// from the first block's hour, or now's when it is earlier, to the hour the
+// last block ends in; both 0 without blocks), rows, nowMinutes, now
+// (whether nowMinutes is inside the hours), blocks}. `rows`: the
+// timeline's rows, [{from, to, fold}] (hours, `to` excluded): an hour each,
+// or a fold, two or more empty hours outside FOLD_BEFORE to FOLD_FROM. An
+// hour is empty when no block and not now is in it. Each block: {id, text,
+// time, minutes, length (minutes, cut at midnight), struck, lane, lanes}:
+// blocks that overlap share their width in lanes.
+// `deadlines`: {count, tasks} of the open tasks whose deadline is today or
+// within DEADLINE_DAYS after it, the first DEADLINE_ROWS of them, nearest
+// first ({id, text, day, inDays}). `tomorrow`: {count, tasks} of the open
+// tasks due tomorrow, the first TOMORROW_ROWS of them by time, untimed last
+// ({id, text, time}). A struck task (completed, still undoable) is in
+// neither.
+function todayOverview(model, today, options) {
+  options = Object.assign({}, options, { personalView: true })
+  var now = Number(options.nowMinutes) || 0
+  var out = { kind: "today", left: 0, overdue: 0, untimed: 0, next: null, start: 0, end: 0, rows: [], nowMinutes: now, now: false, blocks: [], deadlines: { count: 0, tasks: [] }, tomorrow: { count: 0, tasks: [] } }
+  var struck = options.struck
+  var timed = []
+  var tomorrow = addDays(today, 1)
+  var lastDeadline = addDays(today, DEADLINE_DAYS)
+  var tomorrows = []
+  var deadlines = []
+  var deadlineSoon = function (task) {
+    return !!task.deadline && task.deadline >= today && task.deadline <= lastDeadline
+  }
+  visibleTasks(model, options, function (task) {
+    return (!!task.due && task.due.day <= tomorrow) || deadlineSoon(task)
+  }).forEach(function (task) {
+    var done = has(struck, task.id) && !!struck[task.id]
+    if (deadlineSoon(task) && !done)
+      deadlines.push(task)
+    if (!task.due || task.due.day > tomorrow)
+      return
+    if (task.due.day === tomorrow) {
+      if (!done)
+        tomorrows.push(task)
+    } else if (task.due.day < today)
+      out.overdue++
+    else {
+      out.left++
+      if (task.due.minutes < 0)
+        out.untimed++
+      else
+        timed.push(task)
+    }
+  })
+  tomorrows.sort(byDay)
+  out.tomorrow.count = tomorrows.length
+  out.tomorrow.tasks = tomorrows.slice(0, TOMORROW_ROWS).map(function (task) {
+    return { id: task.id, text: task.text, time: task.due.time }
+  })
+  deadlines.sort(function (a, b) {
+    return compare(a.deadline, b.deadline) || a.order - b.order || compare(a.id, b.id)
+  })
+  out.deadlines.count = deadlines.length
+  out.deadlines.tasks = deadlines.slice(0, DEADLINE_ROWS).map(function (task) {
+    return { id: task.id, text: task.text, day: task.deadline, inDays: daysBetween(today, task.deadline) }
+  })
+  timed.sort(byDay)
+  // The hours a block is in ({hour: true}), for the fold.
+  var busy = dict()
+  timed.forEach(function (task, i) {
+    var m = task.due.minutes
+    if (i === 0)
+      out.start = Math.floor(Math.min(m, now) / 60)
+    out.end = Math.max(out.end, Math.min(24, Math.ceil((m + BLOCK_MINUTES) / 60)))
+    for (var h = Math.floor(m / 60); h * 60 < Math.min(m + BLOCK_MINUTES, 24 * 60); h++)
+      busy[h] = true
+    var done = has(struck, task.id) && !!struck[task.id]
+    if (!out.next && !done && m > now)
+      out.next = { id: task.id, text: task.text, time: task.due.time, inMinutes: m - now }
+  })
+  out.now = timed.length > 0 && now >= out.start * 60 && now <= out.end * 60
+  if (out.now)
+    busy[Math.floor(now / 60)] = true
+  out.rows = timelineRows(out.start, out.end, busy)
+  // Lanes: a block takes the lowest lane free at its time; a run of blocks
+  // that overlap one another splits the width by its number of lanes, at
+  // most MAX_LANES. A run that needs more keeps MAX_LANES - 1 lanes of
+  // blocks and sums up the rest in one "+N more" block in the last lane,
+  // from the first of them to the end of the last.
+  // Every block is BLOCK_MINUTES long and they come in time order, so the
+  // run's blocks end in the order they started (a queue), and a block only
+  // looks at the shown lanes: linear after the sort, however many tasks
+  // share a time (the overview is built on the UI thread, each minute).
+  var low = MAX_LANES - 1
+  var run = []
+  var going = []
+  var head = 0
+  var taken = []
+  var high = 0
+  var lanes = 0
+  var close = function () {
+    var more = null
+    run.forEach(function (block) {
+      if (lanes <= MAX_LANES || block.lane < low) {
+        block.lanes = Math.min(lanes, MAX_LANES)
+        out.blocks.push(block)
+        return
+      }
+      if (!more) {
+        more = { id: block.id, text: "", time: block.time, minutes: block.minutes, length: 0, struck: false, lane: low, lanes: MAX_LANES, more: 0 }
+        out.blocks.push(more)
+      }
+      more.more++
+      more.length = Math.max(more.length, block.minutes + block.length - more.minutes)
+    })
+    run = []
+    going = []
+    head = 0
+    taken = []
+    high = 0
+    lanes = 0
+  }
+  timed.forEach(function (task) {
+    var m = task.due.minutes
+    while (head < going.length && going[head].end <= m) {
+      var ended = going[head++]
+      if (ended.lane < low)
+        taken[ended.lane] = false
+      else
+        high--
+    }
+    if (run.length && head === going.length)
+      close()
+    // A shown lane, else above them (only the first of those is drawn, in
+    // the last lane, unless the run overflows).
+    var lane = 0
+    while (lane < low && taken[lane])
+      lane++
+    if (lane < low)
+      taken[lane] = true
+    else
+      lane = low + high++
+    lanes = Math.max(lanes, lane + 1)
+    going.push({ end: m + BLOCK_MINUTES, lane: lane })
+    run.push({
+      id: task.id,
+      text: task.text,
+      time: task.due.time,
+      minutes: m,
+      length: Math.min(BLOCK_MINUTES, out.end * 60 - m),
+      struck: has(struck, task.id) && !!struck[task.id],
+      lane: lane,
+      lanes: 1,
+      more: 0
+    })
+  })
+  close()
+  return out
+}
+
+// The timeline's rows from `start` to `end` (todayOverview's `rows`): a
+// run of two or more empty hours outside FOLD_BEFORE to FOLD_FROM is one
+// fold row; `busy` holds the hours that aren't empty.
+function timelineRows(start, end, busy) {
+  var rows = []
+  var run = []
+  var flush = function () {
+    if (run.length > 1)
+      rows.push({ from: run[0], to: run[run.length - 1] + 1, fold: true })
+    else if (run.length)
+      rows.push({ from: run[0], to: run[0] + 1, fold: false })
+    run = []
+  }
+  for (var h = start; h < end; h++) {
+    if (!has(busy, h) && (h < FOLD_BEFORE || h >= FOLD_FROM)) {
+      run.push(h)
+      continue
+    }
+    flush()
+    rows.push({ from: h, to: h + 1, fold: false })
+  }
+  flush()
+  return rows
+}
+
+// Where `minutes` stands on the timeline, in rows from its top (a fold row
+// as tall as an hour's): the place of a block or of now.
+function timelineAt(rows, minutes) {
+  for (var i = 0; i < rows.length; i++) {
+    var row = rows[i]
+    if (minutes < row.to * 60 || i === rows.length - 1)
+      return i + Math.max(0, minutes - row.from * 60) / ((row.to - row.from) * 60)
+  }
+  return 0
+}
+
+// When a list's tasks are due, in order: overdue, today, "week" (after
+// today to the end of this calendar week), later, and "none" (no date).
+// [{key, count}], only the parts with tasks.
+var WHEN_KEYS = ["overdue", "today", "week", "later", "none"]
+function whenKey(task, today, weekEnd) {
+  if (!task.due)
+    return "none"
+  var day = task.due.day
+  return day < today ? "overdue" : day === today ? "today" : day <= weekEnd ? "week" : "later"
+}
+
+// A project, the Inbox or the search results: {kind: "list", total,
+// sections, when, labels}. `sections` (a project only, and only when it
+// has a section or a sub-project): [{kind: "section", id ("" for the tasks
+// without one), name, count}] in the list's order, the empty ones left
+// out, then [{kind: "project", id, name, role, count}] for its
+// sub-projects (`options.projectCounts`, the rail's counts). `labels`:
+// [{name, count}], the most used first.
+function listOverview(model, view, today, options) {
+  options = options || {}
+  var projectId = view === "inbox" ? model.inboxId : view === "project" ? options.projectId : ""
+  var tasks
+  if (view === "search")
+    tasks = searchMatches(model, options.query, options)
+  else if (projectId && model.projects[projectId])
+    tasks = visibleTasks(model, view === "inbox" ? Object.assign({}, options, { personalView: true }) : options, function (task) {
+      return task.projectId === projectId
+    })
+  else
+    tasks = []
+  var weekEnd = weekEndOf(today, options.weekStart !== undefined ? options.weekStart : 1)
+  var when = dict()
+  var labels = dict()
+  var bySection = dict()
+  tasks.forEach(function (task) {
+    var key = whenKey(task, today, weekEnd)
+    when[key] = (when[key] || 0) + 1
+    task.labels.forEach(function (name) {
+      labels[name] = (labels[name] || 0) + 1
+    })
+    var section = task.sectionId || ""
+    bySection[section] = (bySection[section] || 0) + 1
+  })
+  var out = {
+    kind: "list",
+    total: tasks.length,
+    sections: [],
+    when: WHEN_KEYS.filter(function (key) {
+      return when[key] > 0
+    }).map(function (key) {
+      return { key: key, count: when[key] }
+    }),
+    labels: Object.keys(labels).sort(function (a, b) {
+      return labels[b] - labels[a] || compare(a.toLowerCase(), b.toLowerCase()) || compare(a, b)
+    }).map(function (name) {
+      return { name: name, count: labels[name] }
+    })
+  }
+  if (view !== "project" || !projectId)
+    return out
+  var sections = Object.keys(model.sections).map(function (id) {
+    return model.sections[id]
+  }).filter(function (section) {
+    return section.projectId === projectId && bySection[section.id] > 0
+  }).sort(function (a, b) {
+    return a.order - b.order || compare(a.id, b.id)
+  }).map(function (section) {
+    return { kind: "section", id: section.id, name: section.name, count: bySection[section.id] }
+  })
+  var counts = options.projectCounts
+  var children = Object.keys(model.projects).map(function (id) {
+    return model.projects[id]
+  }).filter(function (project) {
+    return project.parentId === projectId
+  }).sort(function (a, b) {
+    return a.order - b.order || compare(a.name, b.name) || compare(a.id, b.id)
+  }).map(function (project) {
+    return { kind: "project", id: project.id, name: project.name, role: colorRole(project.color), count: (has(counts, project.id) && counts[project.id]) || 0 }
+  })
+  if (sections.length || children.length)
+    out.sections = (bySection[""] ? [{ kind: "section", id: "", name: "", count: bySection[""] }] : []).concat(sections, children)
+  return out
+}
+
+// Upcoming (the personal tasks): {kind: "upcoming", days, deadline,
+// undated}. `days`: the seven days after today, [{day, count}];
+// `deadline`: the nearest deadline from today on ({id, text, day, inDays})
+// or null; `undated`: the tasks without a date (Upcoming doesn't list them).
+function upcomingOverview(model, today, options) {
+  options = Object.assign({}, options, { personalView: true })
+  var days = []
+  var at = dict()
+  for (var i = 1; i <= 7; i++) {
+    var day = addDays(today, i)
+    at[day] = days.length
+    days.push({ day: day, count: 0 })
+  }
+  var out = { kind: "upcoming", days: days, deadline: null, undated: 0 }
+  var best = null
+  visibleTasks(model, options, function () {
+    return true
+  }).forEach(function (task) {
+    if (!task.due)
+      out.undated++
+    else if (has(at, task.due.day))
+      days[at[task.due.day]].count++
+    if (task.deadline && task.deadline >= today && (!best || task.deadline < best.deadline || (task.deadline === best.deadline && (task.order - best.order || compare(task.id, best.id)) < 0)))
+      best = task
+  })
+  if (best)
+    out.deadline = { id: best.id, text: best.text, day: best.deadline, inDays: daysBetween(today, best.deadline) }
+  return out
+}
+
+// The overview of `view` (as `rows` takes it; options also nowMinutes and
+// projectCounts), or null for a view that has none (the Week view).
+function overview(model, view, today, options) {
+  if (view === "today")
+    return todayOverview(model, today, options)
+  if (view === "upcoming")
+    return upcomingOverview(model, today, options)
+  if (view === "inbox" || view === "project" || view === "search")
+    return listOverview(model, view, today, options)
+  return null
+}
+
+// "in 2 h 10 min", "in 2 h", "in 5 min": how far ahead a time is.
+var AHEAD_KEYS = ["in %1 h %2 min", "in %1 h", "in %1 min"]
+function aheadText(minutes, t) {
+  var h = Math.floor(minutes / 60)
+  var m = minutes % 60
+  return h && m ? t("in %1 h %2 min", [h, m]) : h ? t("in %1 h", [h]) : t("in %1 min", [m])
 }
 
 // Catalog keys the Upcoming texts use (translated by `t`, the formats
@@ -783,7 +1410,10 @@ function upcomingHeading(row, format, t) {
 
 // A task row's date on its detail line: the words for yesterday, today
 // and tomorrow, the weekday within a week, else the short weekday, day and
-// month ("man. 23. nov."), with the year when it isn't this one.
+// month ("Man. 23. nov."), with the year when it isn't this one. It starts
+// a line or stands alone (a row's detail line, a Week card, the editor's
+// Date and deadline, the overview), so it starts with a capital letter,
+// beside "I dag", where the locale writes its names in lower case.
 var DETAIL_KEYS = ["Today", "Yesterday", "Tomorrow", "ddd d MMM", "ddd d MMM yyyy"]
 function detailDate(row, format, t, today) {
   if (!row || !row.dateKind || !row.dueDay)
@@ -797,10 +1427,35 @@ function detailDate(row, format, t, today) {
   case "tomorrow":
     return t("Tomorrow")
   case "weekday":
-    return format(day, "dddd")
+    return capitalized(format(day, "dddd"))
   default:
-    return format(day, t(row.dueDay.slice(0, 4) === today.slice(0, 4) ? "ddd d MMM" : "ddd d MMM yyyy"))
+    return capitalized(format(day, t(row.dueDay.slice(0, 4) === today.slice(0, 4) ? "ddd d MMM" : "ddd d MMM yyyy")))
   }
+}
+
+// The editor's date in the panel's words: the day as on a row's detail
+// line ("Tomorrow", a weekday, "Mon 23 Nov") and the time after it
+// ("Tomorrow 09:00"); "" without a date.
+function dueWords(task, format, t, today) {
+  if (!task || !task.due)
+    return ""
+  var day = dayWords(task.due.day, format, t, today)
+  return task.due.time ? day + " " + task.due.time : day
+}
+
+// A day ("YYYY-MM-DD", a deadline) in the same words; "" without one.
+function dayWords(day, format, t, today) {
+  return validDate(day) ? detailDate({ dueDay: day, dateKind: dayKind(day, today) }, format, t, today) : ""
+}
+
+// A day's colour role, as Todoist colours dates: past days "error", today
+// "success", tomorrow "warning", the rest of the coming week "accent",
+// later (or no day) "muted".
+function dayRole(day, today) {
+  if (!validDate(day))
+    return "muted"
+  var days = daysBetween(today, day)
+  return days < 0 ? "error" : days === 0 ? "success" : days === 1 ? "warning" : days < 7 ? "accent" : "muted"
 }
 
 // A task row's day before its time in Upcoming's later groups: the short
@@ -809,7 +1464,16 @@ function trailingDay(row, format, t) {
   if (!row || !row.trail || !row.dueDay)
     return ""
   var day = dayDate(row.dueDay)
-  return format(day, row.trail === "weekday" ? "ddd" : t("ddd d"))
+  // It stands alone in the row's trailing slot: a capital, as the row's date.
+  return capitalized(format(day, row.trail === "weekday" ? "ddd" : t("ddd d")))
+}
+
+// A Later day's heading in the Week view: the weekday and the date, short
+// where the columns are narrow (the pane is open). It stands alone, so it
+// starts with a capital.
+function weekDayHeading(dayKey, narrow, format, t) {
+  var day = dayDate(dayKey)
+  return capitalized(narrow ? format(day, t("ddd d MMM")) : format(day, "dddd") + " " + format(day, t("d MMMM")))
 }
 
 // ---- the open command ------------------------------------------------------------
@@ -834,24 +1498,87 @@ function openArgv(command, url) {
   return replaced ? argv : argv.concat([url])
 }
 
-// Search: open tasks whose text, project name or a label contains every
-// word of the query (case-insensitive), flat, grouped by project (Inbox
-// first, then the rail's order).
-function searchRows(model, query, today, options) {
-  var words = String(query || "").toLowerCase().split(/\s+/).filter(function (word) {
-    return word !== ""
-  }).map(function (word) {
-    return word.charAt(0) === "@" && word.length > 1 ? word.slice(1) : word
-  })
+// A search query's words, lowercased: {label} for `@name` (a label whose
+// name starts with it), {text} for the rest (the task's text, project name
+// or a label contains it). A space escaped as `\ ` belongs to the word, as
+// in Quick Add (`@waiting\ on`); a lone "@" is text.
+function searchWords(query) {
+  var text = String(query || "")
+  var out = []
+  var at = 0
+  while (at < text.length) {
+    if (/\s/.test(text.charAt(at))) {
+      at++
+      continue
+    }
+    var end = at
+    while (end < text.length && !breaksWord(text, end))
+      end++
+    var word = text.slice(at, end).replace(/\\ /g, " ").toLowerCase()
+    out.push(word.charAt(0) === "@" && word.length > 1 ? { label: word.slice(1) } : { text: word })
+    at = end
+  }
+  return out
+}
+
+// The search's matches: open tasks that every word of the query matches.
+function searchMatches(model, query, options) {
+  var words = searchWords(query)
   if (!words.length)
     return []
-  var matches = visibleTasks(model, options, function (task) {
+  return visibleTasks(model, options, function (task) {
     var project = model.projects[task.projectId]
     var haystack = [task.text, project ? project.name : ""].concat(task.labels).join("\n").toLowerCase()
     return words.every(function (word) {
-      return haystack.indexOf(word) >= 0
+      if (word.label === undefined)
+        return haystack.indexOf(word.text) >= 0
+      return task.labels.some(function (label) {
+        return label.toLowerCase().indexOf(word.label) === 0
+      })
     })
   })
+}
+
+// A title cut into runs [{text, bold}]: bold where a text word of the
+// query matches it (every occurrence, overlaps merged). Labels (`@name`)
+// match labels, not the title.
+function matchRuns(title, query) {
+  var text = String(title || "")
+  var lower = text.toLowerCase()
+  // A few characters change length when lowered ("İ"): then the offsets
+  // wouldn't match the title, so nothing is marked.
+  if (lower.length !== text.length)
+    return text ? [{ text: text, bold: false }] : []
+  var marks = []
+  searchWords(query).forEach(function (word) {
+    if (!word.text)
+      return
+    for (var at = lower.indexOf(word.text); at >= 0; at = lower.indexOf(word.text, at + word.text.length))
+      marks.push([at, at + word.text.length])
+  })
+  marks.sort(function (a, b) {
+    return a[0] - b[0]
+  })
+  var out = []
+  var done = 0
+  marks.forEach(function (mark) {
+    var start = Math.max(mark[0], done)
+    if (mark[1] <= start)
+      return
+    if (start > done)
+      out.push({ text: text.slice(done, start), bold: false })
+    out.push({ text: text.slice(start, mark[1]), bold: true })
+    done = mark[1]
+  })
+  if (done < text.length)
+    out.push({ text: text.slice(done), bold: false })
+  return out
+}
+
+// Search: the matches, flat, grouped by project (Inbox first, then the
+// rail's order).
+function searchRows(model, query, today, options) {
+  var matches = searchMatches(model, query, options)
   var byProject = dict()
   matches.forEach(function (task) {
     if (!byProject[task.projectId])
@@ -861,7 +1588,6 @@ function searchRows(model, query, today, options) {
   var order = (model.inboxId ? [model.inboxId] : []).concat(projectTree(model).map(function (entry) {
     return entry.project.id
   }))
-  var struck = options && options.struck
   var out = []
   order.forEach(function (id) {
     var list = byProject[id]
@@ -870,7 +1596,7 @@ function searchRows(model, query, today, options) {
     out.push(header("project:" + id, model.projects[id].name, list.length, { projectRole: colorRole(model.projects[id].color) }))
     projectGroups(model, id, list).forEach(function (group) {
       group.entries.forEach(function (entry) {
-        out.push(taskRow(model, { task: entry.task, depth: 0 }, today, "search", struck, options && options.unconfirmed))
+        out.push(taskRow(model, { task: entry.task, depth: 0 }, today, "search", options))
       })
     })
   })
@@ -960,8 +1686,10 @@ function msToMidnight(now) {
 
 if (typeof module !== "undefined")
   module.exports = {
-    WEB, webUrl, validId, colorRole, priorityRole, dayKey, addDays, daysBetween, dueOf, dayKind, plainText,
+    WEB, webUrl, validId, validDate, colorRole, priorityRole, ringLook, RING_HOVER, RING_DONE, dayKey, addDays, daysBetween, dueOf, dayKind, plainText,
     has, othersTask, index, treeOrder, counts, rows, railProjects, parseReply, messageParts, backoffSeconds, msToMidnight,
-    TRUNCATED_TEXT, EMPTY_TEXTS, emptyText, suggestions, applySuggestion,
-    upcomingGroup, upcomingHeading, trailingDay, UPCOMING_KEYS, detailDate, DETAIL_KEYS, openArgv, DEFAULT_RETRY_SECONDS, retryDelayMs, freshSnapshot
+    TRUNCATED_TEXT, EMPTY_TEXTS, emptyText, suggestions, applySuggestion, suggestionTyped, typedAfter, weekDayHeading,
+    upcomingGroup, upcomingHeading, trailingDay, UPCOMING_KEYS, detailDate, DETAIL_KEYS, openArgv, DEFAULT_RETRY_SECONDS, retryDelayMs, freshSnapshot,
+    MAX_TEXT, quickAddTokens, quickAddRuns, PLACEHOLDER_KEYS, addPlaceholder, dueWords, dayWords, dayRole, weekColumns, shiftedDay, capitalized, dayDate,
+    weekEndOf, searchWords, matchRuns, movedDue, movedDate, FOLD_BEFORE, FOLD_FROM, BLOCK_MINUTES, timelineRows, timelineAt, MAX_LANES, WHEN_KEYS, todayOverview, listOverview, upcomingOverview, overview, AHEAD_KEYS, aheadText
   }

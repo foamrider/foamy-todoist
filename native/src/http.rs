@@ -1,8 +1,10 @@
 //! HTTPS to the Todoist API: the kit's TLS (Graviola, system roots), proxies
 //! from the environment, response bodies capped while they are read, and one
 //! absolute deadline per request for every socket read and write (the
-//! connector below is foamy-zendesk's, which closes ureq's CONNECT-reply gap).
+//! connector below is foamy-zendesk's, which closes ureq's CONNECT-reply gap),
+//! and a connect that falls back between IPv6 and IPv4 addresses.
 
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -11,7 +13,7 @@ use foamy_helper::{Failure, tls};
 use serde_json::Value;
 use ureq::config::AutoHeaderValue;
 use ureq::tls::{Certificate, RootCerts, TlsConfig, TlsProvider};
-use ureq::unversioned::resolver::DefaultResolver;
+use ureq::unversioned::resolver::{DefaultResolver, Resolver};
 use ureq::unversioned::transport::{
     Buffers, ConnectProxyConnector, ConnectionDetails, Connector, NextTimeout, RustlsConnector,
     TcpConnector, Transport,
@@ -107,6 +109,104 @@ impl<In: Transport> Connector<In> for DeadlineConnector {
             deadline: self.0.clone(),
         }))
     }
+}
+
+/// How long a connect to one address may take while other addresses are
+/// left to try. A healthy route answers well within it, and it leaves room
+/// for one lost SYN (Linux resends it after 1 s).
+const ATTEMPT: Duration = Duration::from_millis(2500);
+
+/// Opens the TCP connection like ureq's `TcpConnector`, one address at a
+/// time, but each attempt except the last gets at most [`ATTEMPT`] and the
+/// addresses alternate between IPv6 and IPv4 (RFC 8305). ureq alone splits
+/// the budget geometrically, so a host that lists eight AAAA records first
+/// (CloudFront) left its IPv4 addresses a few milliseconds when the IPv6
+/// route drops packets.
+#[derive(Debug, Default)]
+struct FallbackConnector(TcpConnector);
+
+impl<In: Transport> Connector<In> for FallbackConnector {
+    type Out = <TcpConnector as Connector<In>>::Out;
+
+    fn connect(
+        &self,
+        details: &ConnectionDetails,
+        chained: Option<In>,
+    ) -> Result<Option<Self::Out>, ureq::Error> {
+        if chained.is_some() {
+            return self.0.connect(details, chained);
+        }
+        let started = Instant::now();
+        let budget = *details.timeout.after;
+        let addrs = interleave(&details.addrs);
+        let mut last = None;
+        for (index, &addr) in addrs.iter().enumerate() {
+            let left = budget.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                break;
+            }
+            // The last address keeps the whole remaining budget, so a host
+            // with one address waits as long as before.
+            let attempt = if index + 1 == addrs.len() {
+                left
+            } else {
+                left.min(ATTEMPT)
+            };
+            let mut one = details.resolver.empty();
+            one.push(addr);
+            let single = ConnectionDetails {
+                uri: details.uri,
+                addrs: one,
+                config: details.config,
+                request_level: details.request_level,
+                resolver: details.resolver,
+                now: (details.current_time)(),
+                timeout: NextTimeout {
+                    after: attempt.into(),
+                    ..details.timeout
+                },
+                current_time: details.current_time.clone(),
+                run_connector: details.run_connector.clone(),
+                register_shutdown: details.register_shutdown.clone(),
+            };
+            match self.0.connect(&single, None) {
+                Err(error @ ureq::Error::Timeout(_)) => last = Some(error),
+                Err(ureq::Error::Io(error)) if elsewhere(&error) => {
+                    last = Some(ureq::Error::Io(error));
+                }
+                done => return done,
+            }
+        }
+        if started.elapsed() >= budget {
+            return Err(ureq::Error::Timeout(details.timeout.reason));
+        }
+        Err(last
+            .unwrap_or_else(|| std::io::Error::from(std::io::ErrorKind::ConnectionRefused).into()))
+    }
+}
+
+/// A failure of this address only: another one may still connect. The same
+/// kinds ureq moves on for.
+fn elsewhere(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::*;
+    matches!(
+        error.kind(),
+        ConnectionRefused | HostUnreachable | NetworkUnreachable | AddrNotAvailable
+    )
+}
+
+/// The resolver's addresses with the families alternating, starting with
+/// the family of its first: v6 v6 v4 v4 becomes v6 v4 v6 v4.
+fn interleave(addrs: &[SocketAddr]) -> Vec<SocketAddr> {
+    let first_v6 = addrs.first().is_some_and(SocketAddr::is_ipv6);
+    let (first, other): (Vec<SocketAddr>, Vec<SocketAddr>) =
+        addrs.iter().partition(|addr| addr.is_ipv6() == first_v6);
+    let mut out = Vec::with_capacity(addrs.len());
+    for index in 0..first.len().max(other.len()) {
+        out.extend(first.get(index));
+        out.extend(other.get(index));
+    }
+    out
 }
 
 /// Every read and write capped at the time left before the request's deadline.
@@ -232,6 +332,11 @@ pub struct Client {
 
 impl Client {
     pub fn new(base: String, timeout: Duration) -> Client {
+        Client::with_resolver(base, timeout, DefaultResolver::default())
+    }
+
+    /// [`Client::new`] with another resolver: tests give fixed addresses.
+    fn with_resolver(base: String, timeout: Duration, resolver: impl Resolver) -> Client {
         let deadline = Deadline::default();
         let https = base.starts_with("https://");
         let mut config = Agent::config_builder()
@@ -252,13 +357,13 @@ impl Client {
         let sent = Arc::new(AtomicBool::new(false));
         let connector =
             ().chain(ConnectProxyConnector::default())
-                .chain(TcpConnector::default())
+                .chain(FallbackConnector::default())
                 .chain(DeadlineConnector(deadline.clone()))
                 .chain(RustlsConnector::default())
                 .chain(SentConnector(sent.clone()));
         Client {
             base,
-            agent: Agent::with_parts(config.build(), connector, DefaultResolver::default()),
+            agent: Agent::with_parts(config.build(), connector, resolver),
             deadline,
             sent,
             timeout,
@@ -266,8 +371,9 @@ impl Client {
         }
     }
 
-    #[cfg(test)]
-    fn with_max_bytes(mut self, max_bytes: u64) -> Client {
+    /// A smaller cap on reply bodies than [`MAX_BYTES`], for a reply that
+    /// holds one record.
+    pub fn with_max_bytes(mut self, max_bytes: u64) -> Client {
         self.max_bytes = max_bytes;
         self
     }
@@ -284,8 +390,9 @@ impl Client {
         self.sent.load(Ordering::SeqCst)
     }
 
-    /// POST `body` to `path` with the token as a bearer.
-    pub fn post(&self, path: &str, token: &str, body: Body) -> Result<Reply, Failure> {
+    /// Starts a request: the time it may take, its deadline set and
+    /// `request_sent` cleared.
+    fn start(&self) -> Result<Duration, Failure> {
         if self.base.starts_with("https://") && !tls::cpu_supported() {
             return Err(Failure::coded("TLS_UNSUPPORTED", tls::UNSUPPORTED));
         }
@@ -296,6 +403,27 @@ impl Client {
         }
         self.deadline.set(deadline);
         self.sent.store(false, Ordering::SeqCst);
+        Ok(left)
+    }
+
+    /// GET `path` with the token as a bearer.
+    pub fn get(&self, path: &str, token: &str) -> Result<Reply, Failure> {
+        let left = self.start()?;
+        let response = self
+            .agent
+            .get(format!("{}{path}", self.base))
+            .header("Accept", "application/json")
+            .header("Authorization", format!("Bearer {token}"))
+            .config()
+            .timeout_global(Some(left))
+            .build()
+            .call();
+        self.finish(response)
+    }
+
+    /// POST `body` to `path` with the token as a bearer.
+    pub fn post(&self, path: &str, token: &str, body: Body) -> Result<Reply, Failure> {
+        let left = self.start()?;
         let (content_type, data) = match body {
             Body::Form(fields) => ("application/x-www-form-urlencoded", form(fields)),
             Body::Json(value) => ("application/json", value.to_string()),
@@ -317,6 +445,14 @@ impl Client {
             .timeout_global(Some(left))
             .build()
             .send(data.as_bytes());
+        self.finish(response)
+    }
+
+    /// The reply: status, `Retry-After`, and the body read up to the cap.
+    fn finish(
+        &self,
+        response: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+    ) -> Result<Reply, Failure> {
         let mut response = response.map_err(classify)?;
         let status = response.status().as_u16();
         let retry_after = response
@@ -380,9 +516,9 @@ fn classify(error: ureq::Error) -> Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::io::{ErrorKind, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use ureq::unversioned::resolver::ResolvedSocketAddrs;
 
     #[test]
     fn only_loopback_overrides_are_accepted() {
@@ -419,37 +555,42 @@ mod tests {
     }
 
     /// A server that answers one request with `head`, then writes `chunks`
-    /// of `chunk` bytes `pause` apart; it counts what it managed to write.
+    /// of `chunk` bytes `pause` apart. Its thread returns how many body
+    /// bytes it managed to write.
     fn server(
         head: &'static str,
         chunk: usize,
         chunks: usize,
         pause: Duration,
-    ) -> (String, Arc<AtomicUsize>) {
+    ) -> (String, std::thread::JoinHandle<usize>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let written = Arc::new(AtomicUsize::new(0));
-        let count = written.clone();
-        std::thread::spawn(move || {
+        let thread = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
+            // A client that stops reading must not block this thread for ever.
+            stream
+                .set_write_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
             let mut buffer = [0u8; 4096];
             let _ = stream.read(&mut buffer);
             let _ = stream.write_all(head.as_bytes());
             let block = vec![b' '; chunk];
+            let mut written = 0;
             for _ in 0..chunks {
                 if stream.write_all(&block).is_err() {
                     break;
                 }
-                count.fetch_add(chunk, Ordering::SeqCst);
+                written += chunk;
                 std::thread::sleep(pause);
             }
+            written
         });
-        (format!("http://127.0.0.1:{port}"), written)
+        (format!("http://127.0.0.1:{port}"), thread)
     }
 
     #[test]
     fn a_trickling_server_cannot_outlast_the_deadline() {
-        let (base, _) = server(
+        let (base, _server) = server(
             "HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n",
             1,
             100,
@@ -469,10 +610,50 @@ mod tests {
     }
 
     #[test]
+    fn a_redirect_is_the_reply_and_never_followed() {
+        // Following it would send a request to another host.
+        for code in [302, 307] {
+            // The other host answers at once, so a followed redirect ends
+            // in its 200 instead of a timeout. Its thread returns whether
+            // a request reached it.
+            let elsewhere = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = elsewhere.local_addr().unwrap().port();
+            let contacted = std::thread::spawn(move || {
+                let (mut stream, _) = elsewhere.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut buffer = [0u8; 4096];
+                let requested = stream.read(&mut buffer).is_ok_and(|read| read > 0);
+                if requested {
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+                }
+                requested
+            });
+            let head = format!(
+                "HTTP/1.1 {code} Redirect\r\nLocation: http://127.0.0.1:{port}/sync\r\nContent-Length: 0\r\n\r\n"
+            );
+            let (base, server) = server(Box::leak(head.into_boxed_str()), 0, 0, Duration::ZERO);
+            let reply = Client::new(base, Duration::from_secs(5))
+                .post("/sync", "t", Body::Json(&Value::Null))
+                .unwrap_or_else(|failure| panic!("{code}: not the reply: {failure:?}"));
+            server.join().unwrap();
+            assert_eq!(reply.status, code, "{code}: the redirect was followed");
+            // An empty connection ends the other host's wait. It sends no
+            // request, so only a request from `post` counts.
+            let _ = std::net::TcpStream::connect(("127.0.0.1", port));
+            assert!(
+                !contacted.join().unwrap(),
+                "{code}: the other host got a request"
+            );
+        }
+    }
+
+    #[test]
     fn an_oversized_body_is_cut_while_it_is_read() {
         // 64 MiB announced, more than the socket buffers hold; the client
         // stops after 1 KiB + 1 and closes, so the server can't finish.
-        let (base, written) = server(
+        let (base, server) = server(
             "HTTP/1.1 200 OK\r\nContent-Length: 67108864\r\n\r\n",
             1 << 20,
             64,
@@ -482,26 +663,130 @@ mod tests {
         let failure = client
             .post("/sync", "t", Body::Json(&Value::Null))
             .unwrap_err();
+        // Dropping the client closes the socket: the server's next write fails.
+        drop(client);
+        let written = server.join().unwrap();
+        assert!(written < 64 << 20, "the whole body was taken");
         assert_eq!(failure.code, "HTTP");
         assert_eq!(failure.message, "Todoist sent an oversized reply.");
-        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    /// The addresses the test chooses, whatever the URL's host.
+    #[derive(Debug)]
+    struct Fixed(Vec<SocketAddr>);
+
+    impl Resolver for Fixed {
+        fn resolve(
+            &self,
+            _uri: &ureq::http::Uri,
+            _config: &ureq::config::Config,
+            _timeout: NextTimeout,
+        ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+            let mut addrs = self.empty();
+            for &addr in &self.0 {
+                addrs.push(addr);
+            }
+            Ok(addrs)
+        }
+    }
+
+    /// An address that never answers a connect, like a route that drops
+    /// packets: a listener whose accept queue is full, so the kernel drops
+    /// every new SYN. Keep the returned listener and streams alive.
+    fn silent(ip: &str) -> (SocketAddr, TcpListener, Vec<TcpStream>) {
+        let listener = TcpListener::bind((ip, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut queued = Vec::new();
+        loop {
+            match TcpStream::connect_timeout(&addr, Duration::from_millis(200)) {
+                Ok(stream) => queued.push(stream),
+                Err(error) if error.kind() == ErrorKind::TimedOut => {
+                    return (addr, listener, queued);
+                }
+                Err(error) => panic!("filling the accept queue: {error}"),
+            }
+            assert!(queued.len() < 8192, "the accept queue never filled");
+        }
+    }
+
+    /// An address that refuses at once: nothing listens there any more.
+    fn refusing() -> SocketAddr {
+        TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_silent_ipv6_route_falls_back_to_ipv4() {
+        // api.todoist.com's shape: AAAA records first. The IPv6 ones never
+        // answer; the IPv4 one is a working server.
+        let (v6, _listener, _queued) = silent("::1");
+        let (base, server) = server(
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}",
+            0,
+            0,
+            Duration::ZERO,
+        );
+        let v4 = base.strip_prefix("http://").unwrap().parse().unwrap();
+        let client = Client::with_resolver(base, TIMEOUT, Fixed(vec![v6, v6, v6, v4]));
+        let started = Instant::now();
+        let reply = client
+            .get("/user", "t")
+            .unwrap_or_else(|failure| panic!("no fallback: {failure:?}"));
+        assert_eq!(reply.status, 200);
+        server.join().unwrap();
         assert!(
-            written.load(Ordering::SeqCst) < 64 << 20,
-            "the whole body was taken"
+            started.elapsed() < Duration::from_secs(5),
+            "IPv4 was reached only after {:?}",
+            started.elapsed()
         );
     }
 
     #[test]
-    fn a_closed_port_is_a_network_failure() {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let client = Client::new(format!("http://127.0.0.1:{port}"), TIMEOUT);
-        let failure = client
-            .post("/sync", "t", Body::Json(&Value::Null))
-            .unwrap_err();
+    fn a_host_that_never_answers_times_out_at_the_deadline() {
+        let (v4, _listener4, _queued4) = silent("127.0.0.1");
+        let (v6, _listener6, _queued6) = silent("::1");
+        let limit = Duration::from_secs(3);
+        let client = Client::with_resolver(
+            "http://127.0.0.1:9".to_string(),
+            limit,
+            Fixed(vec![v6, v4, v6, v4]),
+        );
+        let started = Instant::now();
+        let failure = client.get("/user", "t").unwrap_err();
+        assert_eq!(failure.code, "TIMEOUT");
+        assert!(
+            started.elapsed() < limit + Duration::from_millis(500),
+            "the connect outlasted the request's limit: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_host_that_refuses_everywhere_is_a_network_failure() {
+        let client = Client::with_resolver(
+            "http://127.0.0.1:9".to_string(),
+            TIMEOUT,
+            Fixed(vec![refusing(), refusing()]),
+        );
+        let started = Instant::now();
+        let failure = client.get("/user", "t").unwrap_err();
         assert_eq!(failure.code, "NETWORK");
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn the_address_families_alternate() {
+        let v6: SocketAddr = "[2001:db8::1]:443".parse().unwrap();
+        let v4: SocketAddr = "192.0.2.1:443".parse().unwrap();
+        for (given, expected) in [
+            (vec![v6, v6, v4, v4], vec![v6, v4, v6, v4]),
+            (vec![v4, v6, v6, v6], vec![v4, v6, v6, v6]),
+            (vec![v6, v6], vec![v6, v6]),
+            (vec![], vec![]),
+        ] {
+            assert_eq!(interleave(&given), expected, "{given:?}");
+        }
     }
 }
