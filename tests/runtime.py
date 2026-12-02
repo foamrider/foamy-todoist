@@ -2364,7 +2364,7 @@ ShellRoot {
     case 10: return [function() { return shell.calls("apply").length >= 2 && !store.busy; }, 15000, "the move to tomorrow was sent"];
     case 12: return [function() { return view.view === "upcoming" && view.list.count > 0; }, 10000, "Upcoming shown"];
     case 13: return [function() { return view.fieldFocused; }, 10000, "the field opened in Upcoming"];
-    case 15: return [function() { return shell.calls("add").length === shell.callsBefore + 3 && !view.addBusy && !store.busy; }, 20000, "the adds from the field"];
+    case 15: return [function() { return shell.calls("add").length === shell.callsBefore + 5 && !view.addBusy && !store.busy; }, 30000, "the adds from the field"];
     case 17: return [function() { var opened = shell.ipcPanel && shell.ipcPanel.popup.bodyItem; return opened && opened.active && opened.fieldFocused; }, 10000, "the popup opened by IPC add"];
     case 18: return [function() { return store.error !== "" && !store.busy; }, 15000, "the failed sync"];
     case 19: return [function() { return one.wide && view.wide && one.popup.contentWidth === one.cardWidth; }, 10000, "the wide setting, the card's width settled"];
@@ -2770,25 +2770,46 @@ ShellRoot {
       // A paste the band's field refuses: the line under the band says why.
       shell.refusedPaste("the band's field", view.field, function() { return shell.find(view, "errorLine"); }, null, function() {
         shell.put("reply-add.json", JSON.stringify(Object.assign(shell.snapshot(), { added: "t1" })));
-        function replaceWhileAdding(done) {
+        var edits = [
+          { sent: "fold", expected: "folder", caret: 5 },
+          { sent: "folder", expected: "folder", caret: 5 },
+          { sent: "a", append: "another task", removeFirst: true, expected: "another task", caret: 0 },
+          { sent: "folders", append: "s for John", expected: "folders for John", caret: 6 }
+        ];
+        var failures = [];
+        function exerciseEdit(index) {
+          if (index === edits.length) {
+            if (check(!failures.length, "held replies preserve replacement drafts and carets: " + JSON.stringify(failures)))
+              ev.keyClick(Qt.Key_Return, Qt.NoModifier, -1);
+            return;
+          }
+          var edit = edits[index];
+          view.openAdd();
+          view.field.selectAll();
+          for (var key of edit.sent) ev.keyClickChar(key, Qt.NoModifier, -1);
           shell.hold("add");
           ev.keyClick(Qt.Key_Return, Qt.NoModifier, -1);
-          view.field.selectAll();
-          ev.keyClick(Qt.Key_V, Qt.ControlModifier, -1);
-          wait.waitFor(function() { return !view.field.pasteRunning; }, 5000, function(pasted) {
-            if (!check(pasted && view.field.text === "folder" && view.addBusy, "the replacement lands before the reply")) return;
-            ev.keyClick(Qt.Key_Left, Qt.NoModifier, -1);
+          for (var c of (edit.append || "")) ev.keyClickChar(c, Qt.NoModifier, -1);
+          if (edit.removeFirst) {
+            ev.keyClick(Qt.Key_Home, Qt.NoModifier, -1);
+            ev.keyClick(Qt.Key_Delete, Qt.NoModifier, -1);
+          } else {
+            view.field.select(0, edit.sent.length);
+            ev.keyClick(Qt.Key_V, Qt.ControlModifier, -1);
+          }
+          wait.waitFor(function() { return !view.field.pasteRunning; }, 5000, function(edited) {
+            if (!check(edited && view.field.text === edit.expected && view.addBusy, "the replacement lands before the reply: " + edit.sent)) return;
+            view.field.cursorPosition = edit.caret;
             shell.release("add");
             wait.waitFor(function() { return !view.addBusy && !store.busy; }, 15000, function(added) {
-              if (check(added && view.fieldFocused && view.field.text === "folder" && view.field.cursorPosition === 5, "the whole replacement draft and its caret survive the earlier add (" + view.field.text + ")")) done();
+              if (!check(added, "the held add finished")) return;
+              if (!view.fieldFocused || view.field.text !== edit.expected || view.field.cursorPosition !== edit.caret)
+                failures.push({ sent: edit.sent, expected: edit.expected, actual: view.field.text, caret: view.field.cursorPosition });
+              exerciseEdit(index + 1);
             });
           });
         }
-        for (var m of "fold") ev.keyClickChar(m, Qt.NoModifier, -1);
-        // First replace "fold" with "folder", then replace "folder" with itself.
-        replaceWhileAdding(function() {
-          replaceWhileAdding(function() { ev.keyClick(Qt.Key_Return, Qt.NoModifier, -1); });
-        });
+        exerciseEdit(0);
       });
       break;
     case 15:

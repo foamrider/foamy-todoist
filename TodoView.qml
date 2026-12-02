@@ -987,17 +987,18 @@ PanelKeyCatcher {
   property int closeInputRequest: -1
   onAddingChanged: if (!adding)
     closeInputRequest = -1
-  // A document cursor inside the last submitted character moves when a
-  // replacement crosses it, even if the new draft starts with the same text.
+  // Track both edges of the last submitted UTF-16 unit. Editing before it
+  // shifts the range; removing it collapses the range, even if the next
+  // character happens to match. Appending can extend only its right edge.
   TextSelection {
-    id: sentAnchor
+    id: sentRange
     document: (addField.editorItem as Controls.TextArea).textDocument
   }
   function trackSubmittedText() {
     if (store.sentKept && addField.text.startsWith(store.pendingAddText)) {
       const last = store.pendingAddText.length - 1
-      sentAnchor.selectionStart = last
-      sentAnchor.selectionEnd = last
+      sentRange.selectionStart = last
+      sentRange.selectionEnd = last + 1
     }
   }
   function submit(alternate) {
@@ -1603,8 +1604,12 @@ PanelKeyCatcher {
         // Typing ends the add's reason (see reasonKept for a search's).
         if (!root.reasonKept)
           root.store.addError = ""
-        if (root.store.sentKept && !root.searching && (prefixPasteRevision === revision || sentAnchor.selectionStart !== root.store.pendingAddText.length - 1 || !text.startsWith(root.store.pendingAddText)))
-          root.store.sentKept = false
+        if (root.store.sentKept && !root.searching) {
+          const sent = root.store.pendingAddText
+          root.store.sentKept = prefixPasteRevision !== revision && text.startsWith(sent) && sentRange.selectionStart === sent.length - 1 && sentRange.selectionEnd >= sent.length
+          if (root.store.sentKept)
+            sentRange.selectionEnd = sent.length
+        }
         prefixPasteRevision = -1
         if (root.searching)
           root.query = text
