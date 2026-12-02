@@ -315,6 +315,10 @@ PanelKeyCatcher {
   readonly property bool fieldFocused: addField.inputActiveFocus
   onFieldFocusedChanged: if (fieldFocused)
     viewCursor.index = -1
+  function fieldContextMenu() {
+    const editor = addField.editorItem as Controls.TextArea
+    return editor ? editor.Controls.ContextMenu.menu : null
+  }
   // The add field, open and with the keys (search mode ends).
   function openAdd() {
     if (!store.signedIn)
@@ -328,10 +332,9 @@ PanelKeyCatcher {
     heroBand.closeMenu()
     if (searching)
       leaveSearch(true, false)
-    const textEditor = addField.editorItem as Controls.TextArea
-    const contextMenu = textEditor ? textEditor.Controls.ContextMenu.menu : null
-    if (contextMenu && contextMenu.opened)
-      contextMenu.close()
+    const menu = fieldContextMenu()
+    if (menu && menu.opened)
+      menu.close()
     fieldOpen = true
     trackSubmittedText()
     viewCursor.index = -1
@@ -351,8 +354,12 @@ PanelKeyCatcher {
   // says whether it has them: at the end of its edit (editingFinished) the
   // fieldFocused binding may not have caught up yet.
   function closeField(fromKeyboard) {
-    var hadKeys = addField.inputActiveFocus
+    const menu = fieldContextMenu()
+    const menuOpen = menu && menu.opened
+    const hadKeys = addField.inputActiveFocus || menuOpen
     fieldOpen = false
+    if (menuOpen)
+      menu.close()
     clearSuggest()
     addField.text = ""
     if (hadKeys) {
@@ -1597,16 +1604,21 @@ PanelKeyCatcher {
       Accessible.name: fieldBox.placeholder
       // Qt skips the document edit when a paste replaces a selection with
       // identical text. The field still reports the successful paste.
+      readonly property bool selectsSubmittedText: root.store.sentKept && !root.searching && selectionEnd > selectionStart && selectionStart < root.store.pendingAddText.length
       property int prefixPasteRevision: -1
+      property bool keyOverSelection: false
+      function endSelectionKey() {
+        keyOverSelection = false
+      }
       onPasteRevisionChanged: if (pasteRevision >= 0)
-        prefixPasteRevision = root.store.sentKept && !root.searching && selectionEnd > selectionStart && selectionStart < root.store.pendingAddText.length ? pasteRevision : -1
+        prefixPasteRevision = selectsSubmittedText ? pasteRevision : -1
       onTextEdited: {
         // Typing ends the add's reason (see reasonKept for a search's).
         if (!root.reasonKept)
           root.store.addError = ""
         if (root.store.sentKept && !root.searching) {
           const sent = root.store.pendingAddText
-          root.store.sentKept = prefixPasteRevision !== revision && text.startsWith(sent) && sentRange.selectionStart === sent.length - 1 && sentRange.selectionEnd >= sent.length
+          root.store.sentKept = !keyOverSelection && prefixPasteRevision !== revision && text.startsWith(sent) && sentRange.selectionStart === sent.length - 1 && sentRange.selectionEnd >= sent.length
           if (root.store.sentKept)
             sentRange.selectionEnd = sent.length
         }
@@ -1629,6 +1641,11 @@ PanelKeyCatcher {
       onCursorPositionChanged: root.updateSuggest()
       onKeyPressed: function (event) {
         root.fieldKey(event)
+        // Qt dispatches the native edit after this handler. Remember the
+        // selection until textEdited, even if the replacement spells the same.
+        keyOverSelection = !event.accepted && selectsSubmittedText
+        if (keyOverSelection)
+          Qt.callLater(endSelectionKey)
       }
     }
     FoamyIcon {
@@ -2714,7 +2731,7 @@ PanelKeyCatcher {
       visible: (root.keyHintsShown && !root.addEmpty) || root.weekHintsShown || root.rowHintsTask !== null
       // On the footer's line (beside the taller Todoist action in Week).
       anchors.verticalCenter: parent ? parent.verticalCenter : undefined
-      spacing: FoamyStyle.gapLarge
+      spacing: !root.wide && root.suggestTyped ? FoamyStyle.gapSmall : FoamyStyle.gapLarge
       function submitHint(action) {
         if (action === "keep")
           return FoamyI18n.t("Add, keep typing")

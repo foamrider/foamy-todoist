@@ -100,6 +100,7 @@ ShellRoot {
   // Wide's list before the pane opened: its width and x in the view.
   property var listBox: []
   property bool othersChecked: false
+  property bool submitRepliesChecked: false
   property bool appendOnOtherMonitor: false
   // Set when step 41's clicks away from the empty add field are done: on
   // the way, the view and the field pass through what gate 42 waits for.
@@ -841,6 +842,50 @@ ShellRoot {
       done();
     });
   }
+  function defaultSubmitReplies(view) {
+    var cases = ["append", "refusal", "warning", "shift", "reopen", "menu"];
+    function runCase(i) {
+      var name = cases[i];
+      var reply = Object.assign(shell.snapshot(), { added: "t1" });
+      if (name === "refusal") reply = {ok: false, code: "HTTP", error: "Todoist answered HTTP %1.\u001f400"};
+      if (name === "warning") reply.warning = "Can't save the Todoist cache (%1).\u001fDisk full";
+      shell.put("reply-add.json", JSON.stringify(reply));
+      view.openAdd();
+      view.field.selectAll();
+      for (var key of "Milk") ev.keyClickChar(key, Qt.NoModifier, -1);
+      shell.hold("add");
+      ev.keyClick(Qt.Key_Return, name === "shift" ? Qt.ShiftModifier : Qt.NoModifier, -1);
+      if (!check(view.fieldOpen && view.fieldFocused && view.addBusy, name + ": the input stays open until the reply")) return;
+      var editor = view.field.editorItem;
+      var menu = editor.Controls.ContextMenu.menu;
+      if (name === "append") {
+        for (var c of " Bread") ev.keyClickChar(c, Qt.NoModifier, -1);
+        ev.keyClick(Qt.Key_Left, Qt.NoModifier, -1);
+      } else if (name === "reopen") {
+        view.cancelField();
+        view.openAdd();
+      } else if (name === "menu") {
+        ev.mouseClick(editor, editor.width / 2, editor.height / 2, Qt.RightButton, Qt.NoModifier, -1);
+      }
+      wait.waitFor(function() { return shell.held("add") && (name !== "menu" || menu.opened); }, 5000, function(held) {
+        if (!check(held, name + ": the reply is held during the interaction")) return;
+        shell.release("add");
+        wait.waitFor(function() { return !view.addBusy && !Plugin.TodoStore.busy; }, 15000, function(answered) {
+          if (!check(answered, name + ": Todoist answered")) return;
+          if (name === "menu") {
+            if (!check(!menu.opened && !view.fieldOpen && view.cursor.byKeys && view.cursor.index === view.addStop, "confirmation closes the input menu and returns keyboard focus to Add")) return;
+            shell.submitRepliesChecked = true;
+            return;
+          }
+          var error = name === "warning" || name === "refusal";
+          var expected = name === "append" ? "Bread" : name === "refusal" ? "Milk" : "";
+          if (!check(view.fieldOpen && view.fieldFocused && view.field.text === expected && (name !== "append" || view.field.cursorPosition === 4) && shell.find(view, "addErrorStrip").visible === error, name + ": the draft, focus and error strip after the reply")) return;
+          runCase(i + 1);
+        });
+      });
+    }
+    runCase(0);
+  }
   // A right-click on an editor field opens its context menu: the menu takes
   // the keys, but the field stays open and nothing is saved; the menu's
   // Paste lands in it (the stand-in clipboard reads "folder"); Esc drops it.
@@ -1378,6 +1423,11 @@ ShellRoot {
       }
       var dropdown = shell.find(page, keys[i]);
       var saved = dropdown.value;
+      function elidesLabel(item) {
+        if (item.visible && item.text === dropdown.currentLabel() && item.truncated) return true;
+        return item.children.some(elidesLabel);
+      }
+      if (!check(!elidesLabel(dropdown.triggerItem), keys[i] + ": the selected label fits the settings dropdown")) return;
       var values = dropdown.options.map(function(option) { return dropdown.optionValue(option); });
       var at = values.indexOf(saved);
       var down = at + 1 < values.length;
@@ -2364,7 +2414,7 @@ ShellRoot {
     case 10: return [function() { return shell.calls("apply").length >= 2 && !store.busy; }, 15000, "the move to tomorrow was sent"];
     case 12: return [function() { return view.view === "upcoming" && view.list.count > 0; }, 10000, "Upcoming shown"];
     case 13: return [function() { return view.fieldFocused; }, 10000, "the field opened in Upcoming"];
-    case 15: return [function() { return shell.calls("add").length === shell.callsBefore + 5 && !view.addBusy && !store.busy; }, 30000, "the adds from the field"];
+    case 15: return [function() { return shell.submitRepliesChecked && !view.addBusy && !store.busy; }, 30000, "the adds from the field"];
     case 17: return [function() { var opened = shell.ipcPanel && shell.ipcPanel.popup.bodyItem; return opened && opened.active && opened.fieldFocused; }, 10000, "the popup opened by IPC add"];
     case 18: return [function() { return store.error !== "" && !store.busy; }, 15000, "the failed sync"];
     case 19: return [function() { return one.wide && view.wide && one.popup.contentWidth === one.cardWidth; }, 10000, "the wide setting, the card's width settled"];
@@ -2766,7 +2816,6 @@ ShellRoot {
       break;
     case 14:
       if (!check(view.view === "today" && view.fieldFocused, "Alt+2 while typing shows Today and keeps the caret (" + view.view + ")")) return;
-      shell.callsBefore = shell.calls("add").length;
       // A paste the band's field refuses: the line under the band says why.
       shell.refusedPaste("the band's field", view.field, function() { return shell.find(view, "errorLine"); }, null, function() {
         shell.put("reply-add.json", JSON.stringify(Object.assign(shell.snapshot(), { added: "t1" })));
@@ -2774,13 +2823,14 @@ ShellRoot {
           { sent: "fold", expected: "folder", caret: 5 },
           { sent: "folder", expected: "folder", caret: 5 },
           { sent: "a", append: "another task", removeFirst: true, expected: "another task", caret: 0 },
-          { sent: "folders", append: "s for John", expected: "folders for John", caret: 6 }
+          { sent: "folders", append: "s for John", expected: "folders for John", caret: 6 },
+          { sent: "fold", append: "ers for John", retype: "f", expected: "folders for John", caret: 1 }
         ];
         var failures = [];
         function exerciseEdit(index) {
           if (index === edits.length) {
             if (check(!failures.length, "held replies preserve replacement drafts and carets: " + JSON.stringify(failures)))
-              ev.keyClick(Qt.Key_Return, Qt.NoModifier, -1);
+              shell.defaultSubmitReplies(view);
             return;
           }
           var edit = edits[index];
@@ -2790,7 +2840,10 @@ ShellRoot {
           shell.hold("add");
           ev.keyClick(Qt.Key_Return, Qt.NoModifier, -1);
           for (var c of (edit.append || "")) ev.keyClickChar(c, Qt.NoModifier, -1);
-          if (edit.removeFirst) {
+          if (edit.retype) {
+            view.field.select(0, edit.retype.length);
+            ev.keyClickChar(edit.retype, Qt.NoModifier, -1);
+          } else if (edit.removeFirst) {
             ev.keyClick(Qt.Key_Home, Qt.NoModifier, -1);
             ev.keyClick(Qt.Key_Delete, Qt.NoModifier, -1);
           } else {
@@ -3578,6 +3631,12 @@ ShellRoot {
       var norwegian = Kit.FoamyI18n.t(shell.unknownText);
       if (!check(norwegian !== shell.unknownText, "a Norwegian text (" + norwegian + ")")) return;
       if (!check(shell.addErrorLayout(view, norwegian, Kit.FoamyPalette.warning, 2) === "", "the add error in Norwegian: " + shell.addErrorLayout(view, norwegian, Kit.FoamyPalette.warning, 2))) return;
+      view.field.selectAll();
+      for (var k of "Buy #home") ev.keyClickChar(k, Qt.NoModifier, -1);
+      var hints = shell.find(view, "keyHints");
+      hints.forceLayout();
+      if (!check(view.suggestTyped && hints.width <= view.footer.width - 2 * view.footer.horizontalPadding, "all four Norwegian suggestion hints fit the Small footer (" + hints.width + ")")) return;
+      ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1);
       shell.pickLanguage("en");
       ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1);
       // Tasks assigned to others: hidden by default, shown by the setting at
