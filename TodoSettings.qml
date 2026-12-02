@@ -229,19 +229,23 @@ FoamySettingsPage {
       width: parent.width
       compact: true
       compactWidth: page.dropdownWidth
-      label: FoamyI18n.t("After adding a task")
+      label: FoamyI18n.t("Action on submit")
       value: page.pref("afterAdd")
       enabled: !page.saving
       queue: page.prefs
       queueKey: "afterAdd"
       options: [
         {
-          value: "close",
-          label: FoamyI18n.t("Close the panel")
+          value: "keep",
+          label: FoamyI18n.t("Keep input open")
         },
         {
-          value: "keep",
-          label: FoamyI18n.t("Keep the field open")
+          value: "closeInput",
+          label: FoamyI18n.t("Close input")
+        },
+        {
+          value: "close",
+          label: FoamyI18n.t("Close panel")
         }
       ]
       onChanged: function (value) {

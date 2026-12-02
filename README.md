@@ -163,12 +163,13 @@ does nothing yet) the footer shows Quick Add's forms in those colours
 shows what the keys do now (with the suggestion list open, the list's
 keys):
 
-- **Enter** does what **After adding a task** says. **Close the panel**
-  (the default) sends the task and closes the field and the panel. **Keep
-  the field open** sends it and keeps the caret in the field, which empties
-  once Todoist has the task. You can type the next task meanwhile: when
-  Todoist answers, only the sent text leaves the field.
-- **Shift+Enter** does the other one.
+- **Enter** follows **Action on submit**. **Keep input open** leaves the
+  caret in Quick Add. **Close input** (default) returns to the task list
+  when Todoist confirms the add. If you have started typing the next task,
+  its text and caret stay in the input. **Close panel** dismisses the popup
+  as soon as the task is sent.
+- **Shift+Enter** keeps the input open with either closing option. With
+  **Keep input open** selected, Shift+Enter closes the panel.
 - **Esc** clears the text, and on an empty field closes it (the field
   shrinks back into **+**). The **×** at the field's end closes it at once,
   its text gone.
@@ -408,7 +409,7 @@ accent tint and a bar at its start.
 | 1, 2, 3 | the list | the same |
 | ↓ | nothing selected | the first row |
 | a | anywhere (signed in) | open the add field |
-| Enter, Shift+Enter | the add field | add the task; close the panel or keep the field open, as **After adding a task** says (Shift: the other) |
+| Enter, Shift+Enter | the add field | add the task using the action shown in the footer |
 | Enter | the search field | go to the results |
 | ↓ | the field | the first row |
 | Esc | the field | clear the text; when empty close the field (and leave search) |
@@ -445,8 +446,7 @@ The page has five sections: **Panel**, **Open command**, **Bar**,
 - **Panel**:
   - **Size**: Small (default) or Wide (see "The panel"). A **Large** saved
     by an earlier version opens as Wide.
-  - **After adding a task**: Close the panel (default) or Keep the field
-    open: what Enter in the add field does; Shift+Enter does the other.
+  - **Action on submit**: Keep input open, Close input (default), or Close panel.
   - **Open on**: Today, Inbox, Upcoming or Last view (kept until the shell
     restarts).
   - **Tasks assigned to others**: Hide (default) or Show. A task is someone

@@ -20,7 +20,7 @@
     "defaults": {
       "barCount": "today",
       "panelWidth": "standard",
-      "afterAdd": "close",
+      "afterAdd": "closeInput",
       "openOn": "today",
       "othersTasks": "hide",
       "refreshSeconds": 300,
@@ -50,11 +50,12 @@
       {
         "key": "afterAdd",
         "type": "enum",
-        "label": "After adding a task",
-        "defaultValue": "close",
+        "label": "Action on submit",
+        "defaultValue": "closeInput",
         "options": [
-          "close",
-          "keep"
+          "keep",
+          "closeInput",
+          "close"
         ]
       },
       {

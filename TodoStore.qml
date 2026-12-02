@@ -531,7 +531,7 @@ QtObject {
     addErrorKind = ""
   }
   // `kept`: sentKept as the reply came (what stays: afterAdd).
-  signal fieldAdded(string text, bool kept)
+  signal fieldAdded(string text, bool kept, int request)
   function addFromField(text, dueDate, projectId) {
     if (addPending)
       return false
@@ -570,7 +570,7 @@ QtObject {
     // What was added leaves the draft; text typed after it stays (as in
     // the field).
     addDraft = afterAdd(addDraft, sent, kept)
-    fieldAdded(sent, kept)
+    fieldAdded(sent, kept, request)
   }
 
   // ---- the helper queue ---------------------------------------------------------

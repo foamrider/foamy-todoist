@@ -22,8 +22,8 @@ import "Model.js" as Model
 // their button over the title row. Adding, it colours the Quick Add tokens
 // and the footer says what the keys do now (an empty field: Quick Add's
 // forms instead, as Enter does nothing; the suggestion list's own keys
-// while it shows); Enter adds and does what "After adding a task" says
-// (close the panel, or keep the field open), Shift+Enter the other. Esc
+// while it shows); Enter adds using "Action on submit", Shift+Enter uses the
+// alternate action shown in the footer. Esc
 // clears the text, then closes the field; the field's × closes it at once.
 // An empty field closes when its edit ends without the keys (not for its
 // own right-click menu); one with text stays open. A failed add says why
@@ -979,11 +979,12 @@ PanelKeyCatcher {
     weekAddColumn = weekColumns[weekColumn].key
     weekAddLater = weekAddColumn === "later" ? card.dueDay : ""
   }
-  readonly property string closeAfterAdd: pref("afterAdd")
-  // Enter (alternate false) does what "After adding a task" says,
-  // Shift+Enter the other: close (the field and the panel; the text stays
-  // the draft until Todoist has the task, so a failed add keeps it and its
-  // error), or keep the field open for the next task.
+  readonly property string submitAction: pref("afterAdd")
+  readonly property string alternateSubmitAction: submitAction === "keep" ? "close" : "keep"
+  // A reply can reach another monitor or a newly opened field. Only collapse the submitting field.
+  property int closeInputRequest: -1
+  onAddingChanged: if (!adding)
+    closeInputRequest = -1
   function submit(alternate) {
     if (searching) {
       if (stops.length)
@@ -993,11 +994,13 @@ PanelKeyCatcher {
     var text = addField.text
     if (text.trim() === "" || addBusy || !store.signedIn)
       return
-    var close = (closeAfterAdd === "close") !== !!alternate
+    var action = alternate ? alternateSubmitAction : submitAction
     if (!store.addFromField(text, addDay, view === "project" ? projectId : ""))
       return
-    if (close)
+    if (action === "close")
       root.closeView()
+    else if (action === "closeInput")
+      closeInputRequest = store.pendingAdd
   }
   Connections {
     target: root.store
@@ -1011,7 +1014,7 @@ PanelKeyCatcher {
     // way (the field stays open for the next task) stays, without the
     // spaces before it; text that no longer starts with it stays whole
     // (TodoStore.sentKept, per shell: the field may be another monitor's).
-    function onFieldAdded(sent, kept) {
+    function onFieldAdded(sent, kept, request) {
       var text = root.field.text
       var rest = root.store.afterAdd(text, sent, kept)
       if (!root.searching && rest !== text) {
@@ -1021,6 +1024,8 @@ PanelKeyCatcher {
         root.field.cursorPosition = Math.max(0, caret - (text.length - rest.length))
       }
       root.searchDraft = root.store.afterAdd(root.searchDraft, sent, kept)
+      if (request === root.closeInputRequest && kept && text === sent && !root.store.addError)
+        root.closeField(true)
     }
   }
   // The Quick Add tokens' colours (Model.quickAddRuns), on the band.
@@ -2665,8 +2670,8 @@ PanelKeyCatcher {
         }
       }
     }
-    // What the keys do now. Adding: Enter and Shift+Enter as "After adding
-    // a task" sets them (Enter retries an add Todoist refused), Esc; while
+    // What the keys do now. Adding: Enter and Shift+Enter as "Action on submit"
+    // sets them (Enter retries an add Todoist refused), Esc; while
     // the suggestion list shows, its keys (Enter adds when the word already
     // is the highlighted entry; Tab inserts then). The Week board's keys
     // while it has them; in Wide's lists, the keys of the task they act on.
@@ -2677,8 +2682,12 @@ PanelKeyCatcher {
       // On the footer's line (beside the taller Todoist action in Week).
       anchors.verticalCenter: parent ? parent.verticalCenter : undefined
       spacing: FoamyStyle.gapLarge
-      readonly property bool closing: root.closeAfterAdd === "close"
-      readonly property string enterText: closing ? FoamyI18n.t("Add and close") : FoamyI18n.t("Add, keep typing")
+      function submitHint(action) {
+        if (action === "keep")
+          return FoamyI18n.t("Add, keep typing")
+        return action === "closeInput" ? FoamyI18n.t("Add, close input") : FoamyI18n.t("Add, close panel")
+      }
+      readonly property string enterText: submitHint(root.submitAction)
       readonly property var hints: root.weekHintsShown ? [
         {
           key: "t",
@@ -2728,7 +2737,7 @@ PanelKeyCatcher {
         },
         {
           key: "⇧↵",
-          text: closing ? FoamyI18n.t("Add, keep typing") : FoamyI18n.t("Add and close")
+          text: submitHint(root.alternateSubmitAction)
         },
         {
           key: "Esc",

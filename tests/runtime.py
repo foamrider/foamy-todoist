@@ -1173,7 +1173,7 @@ ShellRoot {
       return off.length ? "bar " + (i + 1) + ": " + off.join(", ") : "";
     }).filter(function(text) { return text !== ""; }).join("; ");
   }
-  // A failed add after "Close the panel" (the default): the draft and why
+  // A failed add after "Close panel": the draft and why
   // wait in the closed popup, and every bar button says so (a mark on the
   // icon, the tooltip), in a horizontal and a vertical bar, at the width
   // it had. The mark goes only once a view shows the field with why: not
@@ -2633,7 +2633,7 @@ ShellRoot {
       // Typing: the keys, labels with a capital; caps 20 px, Enter and
       // Shift as icon strokes in the text colour.
       ev.keyClickChar("B", Qt.NoModifier, -1);
-      if (!check(!legend.visible && JSON.stringify(shell.footerHints(view)) === JSON.stringify(["↵ Add and close", "⇧↵ Add, keep typing", "Esc Cancel"]) && !shell.find(view, "openTodoist").visible && !view.footer.refreshButton.visible, "the footer's keys while adding (" + JSON.stringify(shell.footerHints(view)) + ")")) return;
+      if (!check(!legend.visible && JSON.stringify(shell.footerHints(view)) === JSON.stringify(["↵ Add, close input", "⇧↵ Add, keep typing", "Esc Cancel"]) && !shell.find(view, "openTodoist").visible && !view.footer.refreshButton.visible, "the footer's keys while adding (" + JSON.stringify(shell.footerHints(view)) + ")")) return;
       var shiftCap = shell.find(shell.find(view, "keyHint1"), "keyIcon").parent.parent.parent;
       var capIcons = shiftCap.children[0].children.filter(function(part) { return part.drawn; }).map(function(part) { return part.children[0]; });
       if (!check(shiftCap.height === Kit.FoamyStyle.actionSize - Kit.FoamyStyle.gap && capIcons.length === 2 && capIcons[0].name === "arrow-big-up" && capIcons[1].name === "corner-down-left" && capIcons.every(function(icon) { return icon.visible && Qt.colorEqual(icon.color, Kit.FoamyPalette.text); }), "⇧↵ as two icons in the text colour on a 20 px cap (" + JSON.stringify([shiftCap.height, capIcons.map(function(icon) { return icon.name; })]) + ")")) return;
@@ -2768,14 +2768,16 @@ ShellRoot {
       shell.callsBefore = shell.calls("add").length;
       // A paste the band's field refuses: the line under the band says why.
       shell.refusedPaste("the band's field", view.field, function() { return shell.find(view, "errorLine"); }, null, function() {
-        // Shift+Enter (with "Close the panel") adds and keeps the field open for the next task.
         shell.put("reply-add.json", JSON.stringify(Object.assign(shell.snapshot(), { added: "t1" })));
         for (var m of "Milk") ev.keyClickChar(m, Qt.NoModifier, -1);
-        ev.keyClick(Qt.Key_Return, Qt.ShiftModifier, -1);
+        ev.keyClick(Qt.Key_Return, Qt.NoModifier, -1);
       });
       break;
     case 15:
-      if (!check(view.fieldOpen && view.fieldFocused && view.field.text === "" && view.addError === "", "after an add the field stays open, focused and empty (" + view.addError + ")")) return;
+      if (!check(one.opened && !view.fieldOpen && view.cursor.index === view.addStop && store.addDraft === "", "the default closes only the input and returns keyboard focus to Add")) return;
+      // Exercise the existing close-panel preference in the subsequent scenarios.
+      one.prefs.save("afterAdd", "close");
+      view.openAdd();
       // With text, leaving the field keeps it open.
       ev.keyClickChar("x", Qt.NoModifier, -1);
       ev.keyClick(Qt.Key_Down, Qt.NoModifier, -1);
@@ -3212,7 +3214,7 @@ ShellRoot {
       // A project typed in full (another case): the list shows it, the
       // footer says Enter adds, and Enter adds (Shift: and the field stays).
       for (var hm of "x #home") ev.keyClickChar(hm, Qt.NoModifier, -1);
-      if (!check(list.visible && shell.find(list, "suggestion-Home").hasCursor && JSON.stringify(listHints()) === JSON.stringify(["↑↓ Choose", "↵ Add and close", "Tab Insert", "Esc Close list"]), "#home typed in full: Home highlighted, the footer says Enter adds (" + JSON.stringify(listHints()) + ")")) return;
+      if (!check(list.visible && shell.find(list, "suggestion-Home").hasCursor && JSON.stringify(listHints()) === JSON.stringify(["↑↓ Choose", "↵ Add, close panel", "Tab Insert", "Esc Close list"]), "#home typed in full: Home highlighted, the footer says Enter adds (" + JSON.stringify(listHints()) + ")")) return;
       ev.keyClick(Qt.Key_Return, Qt.ShiftModifier, -1);
       if (!check(view.field.text === "#Launch x #home" && view.addBusy, "Shift+Enter added it as typed (" + JSON.stringify(view.field.text) + ")")) return;
       break;
@@ -3374,7 +3376,7 @@ ShellRoot {
       if (!check(view.field.text === long && view.addError === "The task is too long for this suggestion" && !view.addBusy, "too long: not inserted, said so (" + view.addError + ")")) return;
       // The list closes so the reason at the field can be seen: red (no
       // add went out), and Enter is no retry.
-      if (!check(!shell.find(view, "suggestions").visible && shell.addErrorLayout(view, view.addError, Kit.FoamyPalette.error) === "" && shell.footerHints(view)[0] === "↵ Add and close", "the reason at the field (" + shell.addErrorLayout(view, view.addError, Kit.FoamyPalette.error) + "; " + JSON.stringify(shell.footerHints(view)) + ")")) return;
+      if (!check(!shell.find(view, "suggestions").visible && shell.addErrorLayout(view, view.addError, Kit.FoamyPalette.error) === "" && shell.footerHints(view)[0] === "↵ Add, close panel", "the reason at the field (" + shell.addErrorLayout(view, view.addError, Kit.FoamyPalette.error) + "; " + JSON.stringify(shell.footerHints(view)) + ")")) return;
       // Tab with text: nothing happens; the text stays.
       ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1);
       view.field.text = "Keep me";
@@ -3462,7 +3464,7 @@ ShellRoot {
       });
       break;
     case 49:
-      // Enter ("Close the panel", the default): sent, the field and the panel close.
+      // Enter ("Close panel"): sent, the field and the panel close.
       for (var m of "Milk soon") ev.keyClickChar(m, Qt.NoModifier, -1);
       ev.keyClick(Qt.Key_Return, Qt.NoModifier, -1);
       if (!check(view.addBusy && !one.opened && !view.fieldOpen && store.addDraft === "Milk soon", "Enter sent it and closed the panel, the text the draft meanwhile (" + one.opened + ", " + JSON.stringify(store.addDraft) + ")")) return;
@@ -3516,7 +3518,7 @@ ShellRoot {
       if (!check(Plugin.TodoStore.addErrorKind === "unknown", "no answer: the task may exist (" + Plugin.TodoStore.addErrorKind + ")")) return;
       if (!check(view.field.text === "Call Bob" && view.fieldOpen, "the text is kept")) return;
       // Enter would add it again: no Retry.
-      if (!check(shell.footerHints(view)[0] === "↵ Add and close", "no Retry when the task may exist (" + JSON.stringify(shell.footerHints(view)) + ")")) return;
+      if (!check(shell.footerHints(view)[0] === "↵ Add, close panel", "no Retry when the task may exist (" + JSON.stringify(shell.footerHints(view)) + ")")) return;
       // Failed with the popup open: seen, so the bar shows nothing.
       if (!check(shell.unseenShown() === "", "a failure the open popup shows marks no bar: " + shell.unseenShown())) return;
       // The whole message shows at the field, wrapped, in the warning tone.
@@ -3629,7 +3631,7 @@ ShellRoot {
     case 66:
       shell.callsBefore = shell.calls("add").length;
       for (var k1 of "Keep one") ev.keyClickChar(k1, Qt.NoModifier, -1);
-      if (!check(JSON.stringify(shell.footerHints(view)) === JSON.stringify(["↵ Add, keep typing", "⇧↵ Add and close", "Esc Cancel"]), "the keys follow the setting (" + JSON.stringify(shell.footerHints(view)) + ")")) return;
+      if (!check(JSON.stringify(shell.footerHints(view)) === JSON.stringify(["↵ Add, keep typing", "⇧↵ Add, close panel", "Esc Cancel"]), "the keys follow the setting (" + JSON.stringify(shell.footerHints(view)) + ")")) return;
       ev.keyClick(Qt.Key_Return, Qt.NoModifier, -1);
       if (!check(one.opened && view.fieldOpen && view.addBusy, "Enter (keep): sent, the panel stays")) return;
       // The next task typed before Todoist answers (the field takes keys
