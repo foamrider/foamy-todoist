@@ -1027,6 +1027,13 @@ PanelKeyCatcher {
   }
   Connections {
     target: root.store
+    // Both the visible field and the draft parked by Search belong to this account.
+    function onGenerationChanged() {
+      if (root.searching)
+        root.leaveSearch(false, false)
+      if (root.fieldOpen)
+        root.closeField(false)
+    }
     // A failure that arrives while this view shows the line is seen.
     function onAddUnseenChanged() {
       if (root.store.addUnseen)

@@ -4892,6 +4892,13 @@ ShellRoot {
       store.setToken("switched");
       wait.waitFor(function() { return shell.held("token-set"); }, 15000, function(heldToken) {
         if (!check(heldToken && store.signedIn, "token-set is held while still signed in")) return;
+        two.open();
+        var previousAccount = two.popup.bodyItem;
+        previousAccount.openAdd();
+        previousAccount.field.text = "Old session draft";
+        previousAccount.startSearch();
+        previousAccount.settingsRequested();
+        if (!check(previousAccount.editingSettings && previousAccount.searchDraft === "Old session draft", "Settings opened with a draft parked in Search")) return;
         var staleReq = store.add("Pre-switch task", "", "");
         store.complete("t4");
         store.flushCompletions();
@@ -4901,12 +4908,14 @@ ShellRoot {
         shell.release("token-set");
         wait.waitFor(function() { return !store.busy && store.signedIn && store.loaded; }, 15000, function(switched) {
           if (!check(switched && staleReq > 0 && shell.calls("add").length === addsBeforeSwitch && shell.calls("apply").length === appliesBeforeSwitch && shell.calls("sync").length === syncsBeforeSwitch + 1, "token-set purged queued pre-switch mutations and synced the new session (" + JSON.stringify([switched, shell.calls("add").length - addsBeforeSwitch, shell.calls("apply").length - appliesBeforeSwitch, shell.calls("sync").length - syncsBeforeSwitch]) + ")")) return;
+          two.close();
           // An in-flight add that fails with SIGNED_OUT transitions to
           // signed_out without setting addUnseen (no bar dot), and purges
           // queued non-token jobs behind it.
           one.open();
           wait.waitFor(function() { var v = one.popup.bodyItem; return one.opened && v && v.active; }, 10000, function(openedForAdd) {
             if (!check(openedForAdd, "opened before SIGNED_OUT add")) return;
+            if (!check(!one.popup.bodyItem.fieldOpen && one.popup.bodyItem.field.text === "", "the new account opens without the previous account’s Quick Add draft")) return;
             var addView = one.popup.bodyItem;
             addView.openAdd();
             addView.field.text = "Signed out task";
