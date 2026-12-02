@@ -333,6 +333,7 @@ PanelKeyCatcher {
     if (contextMenu && contextMenu.opened)
       contextMenu.close()
     fieldOpen = true
+    trackSubmittedText()
     viewCursor.index = -1
     addField.focusInput()
   }
@@ -426,6 +427,7 @@ PanelKeyCatcher {
       return
     }
     addField.text = draft
+    trackSubmittedText()
     addField.cursorPosition = draft.length
     fieldOpen = true
     viewCursor.index = -1
@@ -985,6 +987,19 @@ PanelKeyCatcher {
   property int closeInputRequest: -1
   onAddingChanged: if (!adding)
     closeInputRequest = -1
+  // A document cursor inside the last submitted character moves when a
+  // replacement crosses it, even if the new draft starts with the same text.
+  TextSelection {
+    id: sentAnchor
+    document: (addField.editorItem as Controls.TextArea).textDocument
+  }
+  function trackSubmittedText() {
+    if (store.sentKept && addField.text.startsWith(store.pendingAddText)) {
+      const last = store.pendingAddText.length - 1
+      sentAnchor.selectionStart = last
+      sentAnchor.selectionEnd = last
+    }
+  }
   function submit(alternate) {
     if (searching) {
       if (stops.length)
@@ -997,6 +1012,8 @@ PanelKeyCatcher {
     var action = alternate ? alternateSubmitAction : submitAction
     if (!store.addFromField(text, addDay, view === "project" ? projectId : ""))
       return
+    addField.prefixPasteRevision = -1
+    trackSubmittedText()
     if (action === "close")
       root.closeView()
     else if (action === "closeInput")
@@ -1210,7 +1227,12 @@ PanelKeyCatcher {
       suggest = null
       return
     }
+    // Assigning the completed suggestion replaces the document text, but
+    // the logical edit only replaces the word at the caret.
+    if (store.sentKept && !searching && suggest.start < store.pendingAddText.length)
+      store.sentKept = false
     addField.text = result.text
+    trackSubmittedText()
     addField.cursorPosition = result.caret
     addField.textEdited()
     addField.focusInput()
@@ -1572,12 +1594,18 @@ PanelKeyCatcher {
       leftPadding: LayoutMirroring.enabled ? endPadding : startPadding
       rightPadding: LayoutMirroring.enabled ? startPadding : endPadding
       Accessible.name: fieldBox.placeholder
+      // Qt skips the document edit when a paste replaces a selection with
+      // identical text. The field still reports the successful paste.
+      property int prefixPasteRevision: -1
+      onPasteRevisionChanged: if (pasteRevision >= 0)
+        prefixPasteRevision = root.store.sentKept && !root.searching && selectionEnd > selectionStart && selectionStart < root.store.pendingAddText.length ? pasteRevision : -1
       onTextEdited: {
         // Typing ends the add's reason (see reasonKept for a search's).
         if (!root.reasonKept)
           root.store.addError = ""
-        if (root.store.sentKept && !root.searching && !text.startsWith(root.store.pendingAddText))
+        if (root.store.sentKept && !root.searching && (prefixPasteRevision === revision || sentAnchor.selectionStart !== root.store.pendingAddText.length - 1 || !text.startsWith(root.store.pendingAddText)))
           root.store.sentKept = false
+        prefixPasteRevision = -1
         if (root.searching)
           root.query = text
         root.suggestDismissed = false

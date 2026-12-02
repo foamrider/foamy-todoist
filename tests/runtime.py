@@ -100,6 +100,7 @@ ShellRoot {
   // Wide's list before the pane opened: its width and x in the view.
   property var listBox: []
   property bool othersChecked: false
+  property bool appendOnOtherMonitor: false
   // Set when step 41's clicks away from the empty add field are done: on
   // the way, the view and the field pass through what gate 42 waits for.
   property bool clickedAway: false
@@ -2363,7 +2364,7 @@ ShellRoot {
     case 10: return [function() { return shell.calls("apply").length >= 2 && !store.busy; }, 15000, "the move to tomorrow was sent"];
     case 12: return [function() { return view.view === "upcoming" && view.list.count > 0; }, 10000, "Upcoming shown"];
     case 13: return [function() { return view.fieldFocused; }, 10000, "the field opened in Upcoming"];
-    case 15: return [function() { return shell.calls("add").length === shell.callsBefore + 1 && !view.addBusy && !store.busy; }, 15000, "the add from the field"];
+    case 15: return [function() { return shell.calls("add").length === shell.callsBefore + 3 && !view.addBusy && !store.busy; }, 20000, "the adds from the field"];
     case 17: return [function() { var opened = shell.ipcPanel && shell.ipcPanel.popup.bodyItem; return opened && opened.active && opened.fieldFocused; }, 10000, "the popup opened by IPC add"];
     case 18: return [function() { return store.error !== "" && !store.busy; }, 15000, "the failed sync"];
     case 19: return [function() { return one.wide && view.wide && one.popup.contentWidth === one.cardWidth; }, 10000, "the wide setting, the card's width settled"];
@@ -2404,7 +2405,7 @@ ShellRoot {
     case 55: return [function() { return !view.addBusy && !store.busy && shell.calls("sync").length > shell.callsBefore; }, 15000, "an add with an unknown outcome, then a sync"];
     case 56: return [function() { return Kit.FoamyI18n.language === "no" && view.fieldFocused; }, 10000, "Norwegian"];
     case 57: return [function() { return !view.addBusy && !store.busy && shell.calls("sync").length > shell.callsBefore; }, 15000, "the helper reported an unknown outcome, then the panel synced"];
-    case 58: return [function() { return shell.othersChecked && store.othersTasks === "hide" && Kit.FoamyI18n.language === "en"; }, 10000, "the setting shown, then back to hide"];
+    case 58: return [function() { return shell.othersChecked && store.othersTasks === "hide" && Kit.FoamyI18n.language === "en" && one.opened && view && view.active; }, 10000, "the setting shown, then back to hide"];
     case 59: return [function() { return view.fieldFocused; }, 10000, "the field for an add across two monitors"];
     case 60: return [function() { var v = two.popup.bodyItem; return two.opened && v && v.active && v.fieldFocused && shell.held("add"); }, 10000, "the other monitor's popup with the draft, the add held"];
     case 61: return [function() { var v = two.popup.bodyItem; return !store.busy && !v.addBusy && shell.calls("add").length > shell.callsBefore; }, 15000, "the add from the first monitor answered"];
@@ -2769,8 +2770,25 @@ ShellRoot {
       // A paste the band's field refuses: the line under the band says why.
       shell.refusedPaste("the band's field", view.field, function() { return shell.find(view, "errorLine"); }, null, function() {
         shell.put("reply-add.json", JSON.stringify(Object.assign(shell.snapshot(), { added: "t1" })));
-        for (var m of "Milk") ev.keyClickChar(m, Qt.NoModifier, -1);
-        ev.keyClick(Qt.Key_Return, Qt.NoModifier, -1);
+        function replaceWhileAdding(done) {
+          shell.hold("add");
+          ev.keyClick(Qt.Key_Return, Qt.NoModifier, -1);
+          view.field.selectAll();
+          ev.keyClick(Qt.Key_V, Qt.ControlModifier, -1);
+          wait.waitFor(function() { return !view.field.pasteRunning; }, 5000, function(pasted) {
+            if (!check(pasted && view.field.text === "folder" && view.addBusy, "the replacement lands before the reply")) return;
+            ev.keyClick(Qt.Key_Left, Qt.NoModifier, -1);
+            shell.release("add");
+            wait.waitFor(function() { return !view.addBusy && !store.busy; }, 15000, function(added) {
+              if (check(added && view.fieldFocused && view.field.text === "folder" && view.field.cursorPosition === 5, "the whole replacement draft and its caret survive the earlier add (" + view.field.text + ")")) done();
+            });
+          });
+        }
+        for (var m of "fold") ev.keyClickChar(m, Qt.NoModifier, -1);
+        // First replace "fold" with "folder", then replace "folder" with itself.
+        replaceWhileAdding(function() {
+          replaceWhileAdding(function() { ev.keyClick(Qt.Key_Return, Qt.NoModifier, -1); });
+        });
       });
       break;
     case 15:
@@ -3561,7 +3579,7 @@ ShellRoot {
       });
       break;
     case 58:
-      if (!check(!view.rows.some(function(row) { return row.id === "t3"; }), "hidden again")) return;
+      if (!shell.appendOnOtherMonitor && !check(!view.rows.some(function(row) { return row.id === "t3"; }), "hidden again")) return;
       // An add in flight is the shell's, not the popup's: sent on one
       // monitor, the popup closed, the other monitor's popup opened before
       // the reply shows the text as being added (no second add on Enter),
@@ -3572,9 +3590,10 @@ ShellRoot {
       view.openAdd();
       break;
     case 59:
+      one.prefs.save("afterAdd", "closeInput");
       for (var k of "Buy milk") ev.keyClickChar(k, Qt.NoModifier, -1);
       ev.keyClick(Qt.Key_Return, Qt.NoModifier, -1);
-      if (!check(view.addBusy, "the add runs")) return;
+      if (!check(view.addBusy && one.opened && view.fieldOpen, "Close input waits for the add on the first monitor")) return;
       one.close();
       two.open();
       break;
@@ -3582,17 +3601,23 @@ ShellRoot {
       var other = two.popup.bodyItem;
       if (!check(other.field.text === "Buy milk", "the other popup has the text (" + JSON.stringify(other.field.text) + ")")) return;
       if (!check(other.addBusy && shell.find(other, "addSpinner").visible, "and shows it being added")) return;
-      // Typed on after the sent text there (the next task).
-      for (var k13 of " and eggs") ev.keyClickChar(k13, Qt.NoModifier, -1);
+      if (shell.appendOnOtherMonitor) {
+        for (var k13 of " and eggs") ev.keyClickChar(k13, Qt.NoModifier, -1);
+      }
       ev.keyClick(Qt.Key_Return, Qt.NoModifier, -1);
       shell.release("add");
       break;
     case 61:
       var second = two.popup.bodyItem;
       if (!check(shell.calls("add").length === shell.callsBefore + 1, "Enter on the other monitor added nothing more (" + JSON.stringify(shell.calls("add")) + ")")) return;
-      // Typed after the text the first monitor sent: it leaves the field,
-      // so Enter there doesn't add it twice.
-      if (!check(second.field.text === "and eggs" && store.addDraft === "", "added: the sent text is gone, the next task stays (" + JSON.stringify(second.field.text) + ", draft " + JSON.stringify(store.addDraft) + ")")) return;
+      if (!check(two.opened && second.fieldOpen && second.fieldFocused && second.field.text === (shell.appendOnOtherMonitor ? "and eggs" : "") && store.addDraft === "", "the second monitor keeps its input, focus and any new text after the earlier reply")) return;
+      if (!shell.appendOnOtherMonitor) {
+        two.close();
+        one.open();
+        shell.appendOnOtherMonitor = true;
+        shell.step = 58;
+        break;
+      }
       ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1);
       two.close();
       // A suspend across midnight: the clock moves on, the midnight timer
