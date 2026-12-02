@@ -1054,8 +1054,13 @@ PanelKeyCatcher {
         root.field.cursorPosition = Math.max(0, caret - (text.length - rest.length))
       }
       root.searchDraft = root.store.afterAdd(root.searchDraft, sent, kept)
-      if (request === root.closeInputRequest && kept && text === sent && !root.store.addError)
-        root.closeField(true)
+      if (root.searching || !root.fieldOpen || rest !== "" || text === rest || root.store.addError)
+        return
+      const requested = request === root.closeInputRequest && text === sent
+      const menu = root.fieldContextMenu()
+      // The reply can empty a restored field after its edit already finished in Settings.
+      if (requested || (!addField.inputActiveFocus && !(menu && menu.opened)))
+        root.closeField(requested)
     }
   }
   // The Quick Add tokens' colours (Model.quickAddRuns), on the band.

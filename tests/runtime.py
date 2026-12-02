@@ -2452,7 +2452,7 @@ ShellRoot {
     case 57: return [function() { return !view.addBusy && !store.busy && shell.calls("sync").length > shell.callsBefore; }, 15000, "the helper reported an unknown outcome, then the panel synced"];
     case 58: return [function() { return shell.othersChecked && store.othersTasks === "hide" && Kit.FoamyI18n.language === "en" && one.opened && view && view.active; }, 10000, "the setting shown, then back to hide"];
     case 59: return [function() { return view.fieldFocused; }, 10000, "the field for an add across two monitors"];
-    case 60: return [function() { var v = two.popup.bodyItem; return two.opened && v && v.active && (shell.restoreCase === "settings" ? v.editingSettings && v.settingsPage.backTarget.activeFocus : v.fieldFocused) && shell.held("add"); }, 10000, "the other monitor's popup with the draft, the add held"];
+    case 60: return [function() { var v = two.popup.bodyItem; return two.opened && v && v.active && (shell.restoreCase.startsWith("settings") ? v.editingSettings && v.settingsPage.backTarget.activeFocus : v.fieldFocused) && shell.held("add"); }, 10000, "the other monitor's popup with the draft, the add held"];
     case 61: return [function() { var v = two.popup.bodyItem; return !store.busy && !v.addBusy && shell.calls("add").length > shell.callsBefore; }, 15000, "the add from the first monitor answered"];
     case 62: return [function() { return !store.busy; }, 15000, "the sync of the poll after midnight"];
     case 63: return [function() { return !store.busy && shell.calls("sync").length > shell.callsBefore; }, 15000, "a sync reply after another midnight"];
@@ -3666,11 +3666,11 @@ ShellRoot {
       view.openAdd();
       break;
     case 59:
-      one.prefs.save("afterAdd", shell.restoreCase === "settings" ? "close" : "closeInput");
+      one.prefs.save("afterAdd", shell.restoreCase.startsWith("settings") ? "close" : "closeInput");
       view.field.selectAll();
       for (var k of "Buy milk") ev.keyClickChar(k, Qt.NoModifier, -1);
       ev.keyClick(Qt.Key_Return, Qt.NoModifier, -1);
-      if (shell.restoreCase === "settings") {
+      if (shell.restoreCase.startsWith("settings")) {
         if (!check(!one.opened && store.addPending, "Close panel leaves the add pending")) return;
         var secondButton = shell.barButtons()[1];
         shell.afterClose(function() {
@@ -3685,6 +3685,10 @@ ShellRoot {
     case 60:
       var other = two.popup.bodyItem;
       if (!check(other.field.text === "Buy milk", "the other popup has the text (" + JSON.stringify(other.field.text) + ")")) return;
+      if (shell.restoreCase === "settingsIdle") {
+        shell.release("add");
+        break;
+      }
       if (shell.restoreCase === "settings") {
         ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1);
         if (!check(!other.editingSettings && other.fieldOpen, "Back from Settings restores the pending draft")) return;
@@ -3703,8 +3707,14 @@ ShellRoot {
       var second = two.popup.bodyItem;
       if (!check(shell.calls("add").length === shell.callsBefore + 1, "Enter on the other monitor added nothing more (" + JSON.stringify(shell.calls("add")) + ")")) return;
       if (shell.restoreCase !== "replace" && !check(store.addDraft === "", "the confirmed text leaves the parked draft")) return;
-      var expectedDraft = {unchanged: "", append: "and eggs", replace: "Buy bread", settings: "and eggs"}[shell.restoreCase];
-      if (!check(two.opened && second.fieldOpen && second.fieldFocused && second.field.text === expectedDraft, "the restored input keeps its focus and next draft after confirmation (" + shell.restoreCase + ": " + second.field.text + ")")) return;
+      if (shell.restoreCase === "settingsIdle") {
+        if (!check(second.editingSettings && second.settingsPage.backTarget.activeFocus, "confirmation leaves the keys in Settings")) return;
+        ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1);
+        if (!check(!second.editingSettings && !second.fieldOpen && second.band.buttonsActive, "Back shows the task list after Settings received the confirmation")) return;
+      } else {
+        var expectedDraft = {unchanged: "", append: "and eggs", replace: "Buy bread", settings: "and eggs"}[shell.restoreCase];
+        if (!check(two.opened && second.fieldOpen && second.fieldFocused && second.field.text === expectedDraft, "the restored input keeps its focus and next draft after confirmation (" + shell.restoreCase + ": " + second.field.text + ")")) return;
+      }
       if (shell.restoreCase === "replace") {
         // Finish the replacement, then close from Search. Reopening must not
         // bring back the completed task once parked by the first monitor.
@@ -3719,14 +3729,13 @@ ShellRoot {
         });
         break;
       }
-      if (shell.restoreCase !== "settings") {
+      if (shell.restoreCase !== "settingsIdle") {
         two.close();
         one.open();
-        shell.restoreCase = shell.restoreCase === "unchanged" ? "append" : "replace";
+        shell.restoreCase = {unchanged: "append", append: "replace", settings: "settingsIdle"}[shell.restoreCase];
         shell.step = 58;
         break;
       }
-      ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1);
       two.close();
       // A suspend across midnight: the clock moves on, the midnight timer
       // hasn't fired. The poll's next tick finds the new day.
