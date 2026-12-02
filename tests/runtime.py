@@ -100,6 +100,8 @@ ShellRoot {
   // Wide's list before the pane opened: its width and x in the view.
   property var listBox: []
   property bool othersChecked: false
+  property bool submitRepliesChecked: false
+  property string restoreCase: "unchanged"
   // Set when step 41's clicks away from the empty add field are done: on
   // the way, the view and the field pass through what gate 42 waits for.
   property bool clickedAway: false
@@ -840,6 +842,50 @@ ShellRoot {
       done();
     });
   }
+  function defaultSubmitReplies(view) {
+    var cases = ["append", "refusal", "warning", "shift", "reopen", "menu"];
+    function runCase(i) {
+      var name = cases[i];
+      var reply = Object.assign(shell.snapshot(), { added: "t1" });
+      if (name === "refusal") reply = {ok: false, code: "HTTP", error: "Todoist answered HTTP %1.\u001f400"};
+      if (name === "warning") reply.warning = "Can't save the Todoist cache (%1).\u001fDisk full";
+      shell.put("reply-add.json", JSON.stringify(reply));
+      view.openAdd();
+      view.field.selectAll();
+      for (var key of "Milk") ev.keyClickChar(key, Qt.NoModifier, -1);
+      shell.hold("add");
+      ev.keyClick(Qt.Key_Return, name === "shift" ? Qt.ShiftModifier : Qt.NoModifier, -1);
+      if (!check(view.fieldOpen && view.fieldFocused && view.addBusy, name + ": the input stays open until the reply")) return;
+      var editor = view.field.editorItem;
+      var menu = editor.Controls.ContextMenu.menu;
+      if (name === "append") {
+        for (var c of " Bread") ev.keyClickChar(c, Qt.NoModifier, -1);
+        ev.keyClick(Qt.Key_Left, Qt.NoModifier, -1);
+      } else if (name === "reopen") {
+        view.cancelField();
+        view.openAdd();
+      } else if (name === "menu") {
+        ev.mouseClick(editor, editor.width / 2, editor.height / 2, Qt.RightButton, Qt.NoModifier, -1);
+      }
+      wait.waitFor(function() { return shell.held("add") && (name !== "menu" || menu.opened); }, 5000, function(held) {
+        if (!check(held, name + ": the reply is held during the interaction")) return;
+        shell.release("add");
+        wait.waitFor(function() { return !view.addBusy && !Plugin.TodoStore.busy; }, 15000, function(answered) {
+          if (!check(answered, name + ": Todoist answered")) return;
+          if (name === "menu") {
+            if (!check(!menu.opened && !view.fieldOpen && view.cursor.byKeys && view.cursor.index === view.addStop, "confirmation closes the input menu and returns keyboard focus to Add")) return;
+            shell.submitRepliesChecked = true;
+            return;
+          }
+          var error = name === "warning" || name === "refusal";
+          var expected = name === "append" ? "Bread" : name === "refusal" ? "Milk" : "";
+          if (!check(view.fieldOpen && view.fieldFocused && view.field.text === expected && (name !== "append" || view.field.cursorPosition === 4) && shell.find(view, "addErrorStrip").visible === error, name + ": the draft, focus and error strip after the reply")) return;
+          runCase(i + 1);
+        });
+      });
+    }
+    runCase(0);
+  }
   // A right-click on an editor field opens its context menu: the menu takes
   // the keys, but the field stays open and nothing is saved; the menu's
   // Paste lands in it (the stand-in clipboard reads "folder"); Esc drops it.
@@ -1173,7 +1219,7 @@ ShellRoot {
       return off.length ? "bar " + (i + 1) + ": " + off.join(", ") : "";
     }).filter(function(text) { return text !== ""; }).join("; ");
   }
-  // A failed add after "Close the panel" (the default): the draft and why
+  // A failed add after "Close panel": the draft and why
   // wait in the closed popup, and every bar button says so (a mark on the
   // icon, the tooltip), in a horizontal and a vertical bar, at the width
   // it had. The mark goes only once a view shows the field with why: not
@@ -2363,7 +2409,7 @@ ShellRoot {
     case 10: return [function() { return shell.calls("apply").length >= 2 && !store.busy; }, 15000, "the move to tomorrow was sent"];
     case 12: return [function() { return view.view === "upcoming" && view.list.count > 0; }, 10000, "Upcoming shown"];
     case 13: return [function() { return view.fieldFocused; }, 10000, "the field opened in Upcoming"];
-    case 15: return [function() { return shell.calls("add").length === shell.callsBefore + 1 && !view.addBusy && !store.busy; }, 15000, "the add from the field"];
+    case 15: return [function() { return shell.submitRepliesChecked && !view.addBusy && !store.busy; }, 30000, "the adds from the field"];
     case 17: return [function() { var opened = shell.ipcPanel && shell.ipcPanel.popup.bodyItem; return opened && opened.active && opened.fieldFocused; }, 10000, "the popup opened by IPC add"];
     case 18: return [function() { return store.error !== "" && !store.busy; }, 15000, "the failed sync"];
     case 19: return [function() { return one.wide && view.wide && one.popup.contentWidth === one.cardWidth; }, 10000, "the wide setting, the card's width settled"];
@@ -2404,9 +2450,9 @@ ShellRoot {
     case 55: return [function() { return !view.addBusy && !store.busy && shell.calls("sync").length > shell.callsBefore; }, 15000, "an add with an unknown outcome, then a sync"];
     case 56: return [function() { return Kit.FoamyI18n.language === "no" && view.fieldFocused; }, 10000, "Norwegian"];
     case 57: return [function() { return !view.addBusy && !store.busy && shell.calls("sync").length > shell.callsBefore; }, 15000, "the helper reported an unknown outcome, then the panel synced"];
-    case 58: return [function() { return shell.othersChecked && store.othersTasks === "hide" && Kit.FoamyI18n.language === "en"; }, 10000, "the setting shown, then back to hide"];
+    case 58: return [function() { return shell.othersChecked && store.othersTasks === "hide" && Kit.FoamyI18n.language === "en" && one.opened && view && view.active; }, 10000, "the setting shown, then back to hide"];
     case 59: return [function() { return view.fieldFocused; }, 10000, "the field for an add across two monitors"];
-    case 60: return [function() { var v = two.popup.bodyItem; return two.opened && v && v.active && v.fieldFocused && shell.held("add"); }, 10000, "the other monitor's popup with the draft, the add held"];
+    case 60: return [function() { var v = two.popup.bodyItem; return two.opened && v && v.active && (shell.restoreCase.startsWith("settings") ? v.editingSettings && v.settingsPage.backTarget.activeFocus : v.fieldFocused) && shell.held("add"); }, 10000, "the other monitor's popup with the draft, the add held"];
     case 61: return [function() { var v = two.popup.bodyItem; return !store.busy && !v.addBusy && shell.calls("add").length > shell.callsBefore; }, 15000, "the add from the first monitor answered"];
     case 62: return [function() { return !store.busy; }, 15000, "the sync of the poll after midnight"];
     case 63: return [function() { return !store.busy && shell.calls("sync").length > shell.callsBefore; }, 15000, "a sync reply after another midnight"];
@@ -2633,7 +2679,7 @@ ShellRoot {
       // Typing: the keys, labels with a capital; caps 20 px, Enter and
       // Shift as icon strokes in the text colour.
       ev.keyClickChar("B", Qt.NoModifier, -1);
-      if (!check(!legend.visible && JSON.stringify(shell.footerHints(view)) === JSON.stringify(["↵ Add and close", "⇧↵ Add, keep typing", "Esc Cancel"]) && !shell.find(view, "openTodoist").visible && !view.footer.refreshButton.visible, "the footer's keys while adding (" + JSON.stringify(shell.footerHints(view)) + ")")) return;
+      if (!check(!legend.visible && JSON.stringify(shell.footerHints(view)) === JSON.stringify(["↵ Add, close input", "⇧↵ Add, keep typing", "Esc Cancel"]) && !shell.find(view, "openTodoist").visible && !view.footer.refreshButton.visible, "the footer's keys while adding (" + JSON.stringify(shell.footerHints(view)) + ")")) return;
       var shiftCap = shell.find(shell.find(view, "keyHint1"), "keyIcon").parent.parent.parent;
       var capIcons = shiftCap.children[0].children.filter(function(part) { return part.drawn; }).map(function(part) { return part.children[0]; });
       if (!check(shiftCap.height === Kit.FoamyStyle.actionSize - Kit.FoamyStyle.gap && capIcons.length === 2 && capIcons[0].name === "arrow-big-up" && capIcons[1].name === "corner-down-left" && capIcons.every(function(icon) { return icon.visible && Qt.colorEqual(icon.color, Kit.FoamyPalette.text); }), "⇧↵ as two icons in the text colour on a 20 px cap (" + JSON.stringify([shiftCap.height, capIcons.map(function(icon) { return icon.name; })]) + ")")) return;
@@ -2765,17 +2811,60 @@ ShellRoot {
       break;
     case 14:
       if (!check(view.view === "today" && view.fieldFocused, "Alt+2 while typing shows Today and keeps the caret (" + view.view + ")")) return;
-      shell.callsBefore = shell.calls("add").length;
       // A paste the band's field refuses: the line under the band says why.
       shell.refusedPaste("the band's field", view.field, function() { return shell.find(view, "errorLine"); }, null, function() {
-        // Shift+Enter (with "Close the panel") adds and keeps the field open for the next task.
         shell.put("reply-add.json", JSON.stringify(Object.assign(shell.snapshot(), { added: "t1" })));
-        for (var m of "Milk") ev.keyClickChar(m, Qt.NoModifier, -1);
-        ev.keyClick(Qt.Key_Return, Qt.ShiftModifier, -1);
+        var edits = [
+          { sent: "fold", expected: "folder", caret: 5 },
+          { sent: "folder", expected: "folder", caret: 5 },
+          { sent: "a", append: "another task", removeFirst: true, expected: "another task", caret: 0 },
+          { sent: "folders", append: "s for John", expected: "folders for John", caret: 6 },
+          { sent: "fold", append: "ers for John", retype: "f", expected: "folders for John", caret: 1 }
+        ];
+        var failures = [];
+        function exerciseEdit(index) {
+          if (index === edits.length) {
+            if (check(!failures.length, "held replies preserve replacement drafts and carets: " + JSON.stringify(failures)))
+              shell.defaultSubmitReplies(view);
+            return;
+          }
+          var edit = edits[index];
+          view.openAdd();
+          view.field.selectAll();
+          for (var key of edit.sent) ev.keyClickChar(key, Qt.NoModifier, -1);
+          shell.hold("add");
+          ev.keyClick(Qt.Key_Return, Qt.NoModifier, -1);
+          for (var c of (edit.append || "")) ev.keyClickChar(c, Qt.NoModifier, -1);
+          if (edit.retype) {
+            view.field.select(0, edit.retype.length);
+            ev.keyClickChar(edit.retype, Qt.NoModifier, -1);
+          } else if (edit.removeFirst) {
+            ev.keyClick(Qt.Key_Home, Qt.NoModifier, -1);
+            ev.keyClick(Qt.Key_Delete, Qt.NoModifier, -1);
+          } else {
+            view.field.select(0, edit.sent.length);
+            ev.keyClick(Qt.Key_V, Qt.ControlModifier, -1);
+          }
+          wait.waitFor(function() { return !view.field.pasteRunning; }, 5000, function(edited) {
+            if (!check(edited && view.field.text === edit.expected && view.addBusy, "the replacement lands before the reply: " + edit.sent)) return;
+            view.field.cursorPosition = edit.caret;
+            shell.release("add");
+            wait.waitFor(function() { return !view.addBusy && !store.busy; }, 15000, function(added) {
+              if (!check(added, "the held add finished")) return;
+              if (!view.fieldFocused || view.field.text !== edit.expected || view.field.cursorPosition !== edit.caret)
+                failures.push({ sent: edit.sent, expected: edit.expected, actual: view.field.text, caret: view.field.cursorPosition });
+              exerciseEdit(index + 1);
+            });
+          });
+        }
+        exerciseEdit(0);
       });
       break;
     case 15:
-      if (!check(view.fieldOpen && view.fieldFocused && view.field.text === "" && view.addError === "", "after an add the field stays open, focused and empty (" + view.addError + ")")) return;
+      if (!check(one.opened && !view.fieldOpen && view.cursor.index === view.addStop && store.addDraft === "", "the default closes only the input and returns keyboard focus to Add")) return;
+      // Exercise the existing close-panel preference in the subsequent scenarios.
+      one.prefs.save("afterAdd", "close");
+      view.openAdd();
       // With text, leaving the field keeps it open.
       ev.keyClickChar("x", Qt.NoModifier, -1);
       ev.keyClick(Qt.Key_Down, Qt.NoModifier, -1);
@@ -3212,7 +3301,7 @@ ShellRoot {
       // A project typed in full (another case): the list shows it, the
       // footer says Enter adds, and Enter adds (Shift: and the field stays).
       for (var hm of "x #home") ev.keyClickChar(hm, Qt.NoModifier, -1);
-      if (!check(list.visible && shell.find(list, "suggestion-Home").hasCursor && JSON.stringify(listHints()) === JSON.stringify(["↑↓ Choose", "↵ Add and close", "Tab Insert", "Esc Close list"]), "#home typed in full: Home highlighted, the footer says Enter adds (" + JSON.stringify(listHints()) + ")")) return;
+      if (!check(list.visible && shell.find(list, "suggestion-Home").hasCursor && JSON.stringify(listHints()) === JSON.stringify(["↑↓ Choose", "↵ Add, close panel", "Tab Insert", "Esc Close list"]), "#home typed in full: Home highlighted, the footer says Enter adds (" + JSON.stringify(listHints()) + ")")) return;
       ev.keyClick(Qt.Key_Return, Qt.ShiftModifier, -1);
       if (!check(view.field.text === "#Launch x #home" && view.addBusy, "Shift+Enter added it as typed (" + JSON.stringify(view.field.text) + ")")) return;
       break;
@@ -3374,7 +3463,7 @@ ShellRoot {
       if (!check(view.field.text === long && view.addError === "The task is too long for this suggestion" && !view.addBusy, "too long: not inserted, said so (" + view.addError + ")")) return;
       // The list closes so the reason at the field can be seen: red (no
       // add went out), and Enter is no retry.
-      if (!check(!shell.find(view, "suggestions").visible && shell.addErrorLayout(view, view.addError, Kit.FoamyPalette.error) === "" && shell.footerHints(view)[0] === "↵ Add and close", "the reason at the field (" + shell.addErrorLayout(view, view.addError, Kit.FoamyPalette.error) + "; " + JSON.stringify(shell.footerHints(view)) + ")")) return;
+      if (!check(!shell.find(view, "suggestions").visible && shell.addErrorLayout(view, view.addError, Kit.FoamyPalette.error) === "" && shell.footerHints(view)[0] === "↵ Add, close panel", "the reason at the field (" + shell.addErrorLayout(view, view.addError, Kit.FoamyPalette.error) + "; " + JSON.stringify(shell.footerHints(view)) + ")")) return;
       // Tab with text: nothing happens; the text stays.
       ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1);
       view.field.text = "Keep me";
@@ -3462,7 +3551,7 @@ ShellRoot {
       });
       break;
     case 49:
-      // Enter ("Close the panel", the default): sent, the field and the panel close.
+      // Enter ("Close panel"): sent, the field and the panel close.
       for (var m of "Milk soon") ev.keyClickChar(m, Qt.NoModifier, -1);
       ev.keyClick(Qt.Key_Return, Qt.NoModifier, -1);
       if (!check(view.addBusy && !one.opened && !view.fieldOpen && store.addDraft === "Milk soon", "Enter sent it and closed the panel, the text the draft meanwhile (" + one.opened + ", " + JSON.stringify(store.addDraft) + ")")) return;
@@ -3516,7 +3605,7 @@ ShellRoot {
       if (!check(Plugin.TodoStore.addErrorKind === "unknown", "no answer: the task may exist (" + Plugin.TodoStore.addErrorKind + ")")) return;
       if (!check(view.field.text === "Call Bob" && view.fieldOpen, "the text is kept")) return;
       // Enter would add it again: no Retry.
-      if (!check(shell.footerHints(view)[0] === "↵ Add and close", "no Retry when the task may exist (" + JSON.stringify(shell.footerHints(view)) + ")")) return;
+      if (!check(shell.footerHints(view)[0] === "↵ Add, close panel", "no Retry when the task may exist (" + JSON.stringify(shell.footerHints(view)) + ")")) return;
       // Failed with the popup open: seen, so the bar shows nothing.
       if (!check(shell.unseenShown() === "", "a failure the open popup shows marks no bar: " + shell.unseenShown())) return;
       // The whole message shows at the field, wrapped, in the warning tone.
@@ -3537,6 +3626,12 @@ ShellRoot {
       var norwegian = Kit.FoamyI18n.t(shell.unknownText);
       if (!check(norwegian !== shell.unknownText, "a Norwegian text (" + norwegian + ")")) return;
       if (!check(shell.addErrorLayout(view, norwegian, Kit.FoamyPalette.warning, 2) === "", "the add error in Norwegian: " + shell.addErrorLayout(view, norwegian, Kit.FoamyPalette.warning, 2))) return;
+      view.field.selectAll();
+      for (var k of "Buy #home") ev.keyClickChar(k, Qt.NoModifier, -1);
+      var hints = shell.find(view, "keyHints");
+      hints.forceLayout();
+      if (!check(view.suggestTyped && hints.width <= view.footer.width - 2 * view.footer.horizontalPadding, "all four Norwegian suggestion hints fit the Small footer (" + hints.width + ")")) return;
+      ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1);
       shell.pickLanguage("en");
       ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1);
       // Tasks assigned to others: hidden by default, shown by the setting at
@@ -3559,7 +3654,8 @@ ShellRoot {
       });
       break;
     case 58:
-      if (!check(!view.rows.some(function(row) { return row.id === "t3"; }), "hidden again")) return;
+      if (shell.restoreCase === "unchanged" && !check(!view.rows.some(function(row) { return row.id === "t3"; }), "hidden again")) return;
+      if (shell.restoreCase === "settings" && !check(!view.fieldOpen && view.field.text === "", "opening after Search keeps both completed tasks out of Quick Add (" + view.field.text + ")")) return;
       // An add in flight is the shell's, not the popup's: sent on one
       // monitor, the popup closed, the other monitor's popup opened before
       // the reply shows the text as being added (no second add on Enter),
@@ -3570,28 +3666,76 @@ ShellRoot {
       view.openAdd();
       break;
     case 59:
+      one.prefs.save("afterAdd", shell.restoreCase.startsWith("settings") ? "close" : "closeInput");
+      view.field.selectAll();
       for (var k of "Buy milk") ev.keyClickChar(k, Qt.NoModifier, -1);
       ev.keyClick(Qt.Key_Return, Qt.NoModifier, -1);
-      if (!check(view.addBusy, "the add runs")) return;
-      one.close();
-      two.open();
+      if (shell.restoreCase.startsWith("settings")) {
+        if (!check(!one.opened && store.addPending, "Close panel leaves the add pending")) return;
+        var secondButton = shell.barButtons()[1];
+        shell.afterClose(function() {
+          ev.mouseClick(secondButton, secondButton.width / 2, secondButton.height / 2, Qt.RightButton, Qt.NoModifier, -1);
+        });
+      } else {
+        if (!check(view.addBusy && one.opened && view.fieldOpen, "Close input waits for the add on the first monitor")) return;
+        one.close();
+        two.open();
+      }
       break;
     case 60:
       var other = two.popup.bodyItem;
       if (!check(other.field.text === "Buy milk", "the other popup has the text (" + JSON.stringify(other.field.text) + ")")) return;
-      if (!check(other.addBusy && shell.find(other, "addSpinner").visible, "and shows it being added")) return;
-      // Typed on after the sent text there (the next task).
-      for (var k13 of " and eggs") ev.keyClickChar(k13, Qt.NoModifier, -1);
+      if (shell.restoreCase === "settingsIdle") {
+        shell.release("add");
+        break;
+      }
+      if (shell.restoreCase === "settings") {
+        ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1);
+        if (!check(!other.editingSettings && other.fieldOpen, "Back from Settings restores the pending draft")) return;
+        other.field.focusInput();
+        ev.keyClick(Qt.Key_End, Qt.NoModifier, -1);
+      }
+      if (!check(other.addBusy && shell.find(other, "addSpinner").visible, "the restored field shows the pending add")) return;
+      if (shell.restoreCase === "replace") other.field.selectAll();
+      if (shell.restoreCase !== "unchanged") {
+        for (var k13 of (shell.restoreCase === "replace" ? "Buy bread" : " and eggs")) ev.keyClickChar(k13, Qt.NoModifier, -1);
+      }
       ev.keyClick(Qt.Key_Return, Qt.NoModifier, -1);
       shell.release("add");
       break;
     case 61:
       var second = two.popup.bodyItem;
       if (!check(shell.calls("add").length === shell.callsBefore + 1, "Enter on the other monitor added nothing more (" + JSON.stringify(shell.calls("add")) + ")")) return;
-      // Typed after the text the first monitor sent: it leaves the field,
-      // so Enter there doesn't add it twice.
-      if (!check(second.field.text === "and eggs" && store.addDraft === "", "added: the sent text is gone, the next task stays (" + JSON.stringify(second.field.text) + ", draft " + JSON.stringify(store.addDraft) + ")")) return;
-      ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1);
+      if (shell.restoreCase !== "replace" && !check(store.addDraft === "", "the confirmed text leaves the parked draft")) return;
+      if (shell.restoreCase === "settingsIdle") {
+        if (!check(second.editingSettings && second.settingsPage.backTarget.activeFocus, "confirmation leaves the keys in Settings")) return;
+        ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1);
+        if (!check(!second.editingSettings && !second.fieldOpen && second.band.buttonsActive, "Back shows the task list after Settings received the confirmation")) return;
+      } else {
+        var expectedDraft = {unchanged: "", append: "and eggs", replace: "Buy bread", settings: "and eggs"}[shell.restoreCase];
+        if (!check(two.opened && second.fieldOpen && second.fieldFocused && second.field.text === expectedDraft, "the restored input keeps its focus and next draft after confirmation (" + shell.restoreCase + ": " + second.field.text + ")")) return;
+      }
+      if (shell.restoreCase === "replace") {
+        // Finish the replacement, then close from Search. Reopening must not
+        // bring back the completed task once parked by the first monitor.
+        ev.keyClick(Qt.Key_Return, Qt.NoModifier, -1);
+        shell.step = 58;
+        shell.restoreCase = "settings";
+        wait.waitFor(function() { return !store.busy && !second.fieldOpen; }, 10000, function(added) {
+          if (!check(added && shell.calls("add").length === shell.callsBefore + 2, "the replacement task was confirmed")) return;
+          second.startSearch();
+          two.close();
+          one.open();
+        });
+        break;
+      }
+      if (shell.restoreCase !== "settingsIdle") {
+        two.close();
+        one.open();
+        shell.restoreCase = {unchanged: "append", append: "replace", settings: "settingsIdle"}[shell.restoreCase];
+        shell.step = 58;
+        break;
+      }
       two.close();
       // A suspend across midnight: the clock moves on, the midnight timer
       // hasn't fired. The poll's next tick finds the new day.
@@ -3629,7 +3773,7 @@ ShellRoot {
     case 66:
       shell.callsBefore = shell.calls("add").length;
       for (var k1 of "Keep one") ev.keyClickChar(k1, Qt.NoModifier, -1);
-      if (!check(JSON.stringify(shell.footerHints(view)) === JSON.stringify(["↵ Add, keep typing", "⇧↵ Add and close", "Esc Cancel"]), "the keys follow the setting (" + JSON.stringify(shell.footerHints(view)) + ")")) return;
+      if (!check(JSON.stringify(shell.footerHints(view)) === JSON.stringify(["↵ Add, keep typing", "⇧↵ Add, close panel", "Esc Cancel"]), "the keys follow the setting (" + JSON.stringify(shell.footerHints(view)) + ")")) return;
       ev.keyClick(Qt.Key_Return, Qt.NoModifier, -1);
       if (!check(one.opened && view.fieldOpen && view.addBusy, "Enter (keep): sent, the panel stays")) return;
       // The next task typed before Todoist answers (the field takes keys
@@ -4757,6 +4901,13 @@ ShellRoot {
       store.setToken("switched");
       wait.waitFor(function() { return shell.held("token-set"); }, 15000, function(heldToken) {
         if (!check(heldToken && store.signedIn, "token-set is held while still signed in")) return;
+        two.open();
+        var previousAccount = two.popup.bodyItem;
+        previousAccount.openAdd();
+        previousAccount.field.text = "Old session draft";
+        previousAccount.startSearch();
+        previousAccount.settingsRequested();
+        if (!check(previousAccount.editingSettings && previousAccount.searchDraft === "Old session draft", "Settings opened with a draft parked in Search")) return;
         var staleReq = store.add("Pre-switch task", "", "");
         store.complete("t4");
         store.flushCompletions();
@@ -4766,12 +4917,14 @@ ShellRoot {
         shell.release("token-set");
         wait.waitFor(function() { return !store.busy && store.signedIn && store.loaded; }, 15000, function(switched) {
           if (!check(switched && staleReq > 0 && shell.calls("add").length === addsBeforeSwitch && shell.calls("apply").length === appliesBeforeSwitch && shell.calls("sync").length === syncsBeforeSwitch + 1, "token-set purged queued pre-switch mutations and synced the new session (" + JSON.stringify([switched, shell.calls("add").length - addsBeforeSwitch, shell.calls("apply").length - appliesBeforeSwitch, shell.calls("sync").length - syncsBeforeSwitch]) + ")")) return;
+          two.close();
           // An in-flight add that fails with SIGNED_OUT transitions to
           // signed_out without setting addUnseen (no bar dot), and purges
           // queued non-token jobs behind it.
           one.open();
           wait.waitFor(function() { var v = one.popup.bodyItem; return one.opened && v && v.active; }, 10000, function(openedForAdd) {
             if (!check(openedForAdd, "opened before SIGNED_OUT add")) return;
+            if (!check(!one.popup.bodyItem.fieldOpen && one.popup.bodyItem.field.text === "", "the new account opens without the previous account’s Quick Add draft")) return;
             var addView = one.popup.bodyItem;
             addView.openAdd();
             addView.field.text = "Signed out task";
@@ -5158,6 +5311,59 @@ def offscreen_copy(dest):
     return dest
 
 
+# A fresh shell measures the default dropdowns before any other panel has loaded its fonts.
+SETTINGS = r"""
+import QtQuick
+import Quickshell
+import "harness"
+import "plugin/preview" as Preview
+ShellRoot {
+  id: shell
+  MockBar { id: bar }
+  FloatingWindow {
+    implicitWidth: 1920; implicitHeight: 1080
+    ScreenSim { id: screen }
+  }
+  FoamyWait { id: wait }
+  Component { id: scene; Preview.Preview {} }
+  function label(item) {
+    if (item.visible && item.text === "Tasks left today" && item.truncated !== undefined) return item;
+    for (var child of item.children) {
+      var found = label(child);
+      if (found) return found;
+    }
+    return null;
+  }
+  function checkSize(preview, wide) {
+    preview.previewState = wide ? "wide-settings" : "settings";
+    wait.waitFor(function() {
+      var view = preview.popup.bodyItem;
+      return view && view.editingSettings && view.wide === wide && preview.popup.visible && label(view.settingsPage);
+    }, 5000, function(ready) {
+      if (!ready) { console.log("FOAMY FAIL no visible English bar count label in", preview.previewState); Qt.quit(); return; }
+      var text = label(preview.popup.bodyItem.settingsPage);
+      text.grabToImage(function() {
+        if (text.truncated) console.log("FOAMY FAIL", preview.previewState, "clips Tasks left today");
+        if (!wide) checkSize(preview, true);
+        else { console.log("FOAMY DONE settings labels"); Qt.quit(); }
+      });
+    });
+  }
+  Component.onCompleted: checkSize(scene.createObject(screen.content, {bar: bar, anchorItem: screen.anchor}), false)
+}
+"""
+
+
+def check_settings_labels(plugin_copy):
+    labels = harness.Run("4.5", SETTINGS, plugin=plugin_copy, language="en", prefix="foamy-todoist-settings-")
+    try:
+        labels.run(timeout=20)
+        if not labels.ok or labels.host_commands():
+            raise SystemExit(labels.log)
+    finally:
+        labels.cleanup()
+
+
 copy = Path(tempfile.mkdtemp(prefix="foamy-todoist-runtime-plugin-"))
 run = harness.Run(
     "4.5",
@@ -5167,6 +5373,7 @@ run = harness.Run(
     fakebin={"xdg-open": FAKE_OPENER, "todoist-open": FAKE_OPENER},
 )
 try:
+    check_settings_labels(copy / "plugin")
     (run.out / "reply-status.json").write_text(json.dumps({"ok": True, "state": "signed_out", "user": None}))
     run.env["FAKE_HELPER"] = FAKE_HELPER
     # One zone with an offset from UTC on every machine: the UTC due-date

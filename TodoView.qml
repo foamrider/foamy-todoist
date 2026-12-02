@@ -22,8 +22,8 @@ import "Model.js" as Model
 // their button over the title row. Adding, it colours the Quick Add tokens
 // and the footer says what the keys do now (an empty field: Quick Add's
 // forms instead, as Enter does nothing; the suggestion list's own keys
-// while it shows); Enter adds and does what "After adding a task" says
-// (close the panel, or keep the field open), Shift+Enter the other. Esc
+// while it shows); Enter adds using "Action on submit", Shift+Enter uses the
+// alternate action shown in the footer. Esc
 // clears the text, then closes the field; the field's × closes it at once.
 // An empty field closes when its edit ends without the keys (not for its
 // own right-click menu); one with text stays open. A failed add says why
@@ -315,6 +315,10 @@ PanelKeyCatcher {
   readonly property bool fieldFocused: addField.inputActiveFocus
   onFieldFocusedChanged: if (fieldFocused)
     viewCursor.index = -1
+  function fieldContextMenu() {
+    const editor = addField.editorItem as Controls.TextArea
+    return editor ? editor.Controls.ContextMenu.menu : null
+  }
   // The add field, open and with the keys (search mode ends).
   function openAdd() {
     if (!store.signedIn)
@@ -328,11 +332,11 @@ PanelKeyCatcher {
     heroBand.closeMenu()
     if (searching)
       leaveSearch(true, false)
-    const textEditor = addField.editorItem as Controls.TextArea
-    const contextMenu = textEditor ? textEditor.Controls.ContextMenu.menu : null
-    if (contextMenu && contextMenu.opened)
-      contextMenu.close()
+    const menu = fieldContextMenu()
+    if (menu && menu.opened)
+      menu.close()
     fieldOpen = true
+    trackSubmittedText()
     viewCursor.index = -1
     addField.focusInput()
   }
@@ -350,8 +354,12 @@ PanelKeyCatcher {
   // says whether it has them: at the end of its edit (editingFinished) the
   // fieldFocused binding may not have caught up yet.
   function closeField(fromKeyboard) {
-    var hadKeys = addField.inputActiveFocus
+    const menu = fieldContextMenu()
+    const menuOpen = menu && menu.opened
+    const hadKeys = addField.inputActiveFocus || menuOpen
     fieldOpen = false
+    if (menuOpen)
+      menu.close()
     clearSuggest()
     addField.text = ""
     if (hadKeys) {
@@ -385,8 +393,6 @@ PanelKeyCatcher {
       // Search takes the field: an add draft in it is kept for when the
       // search ends (and for the next open, should the popup close first).
       searchDraft = fieldOpen ? addField.text : ""
-      if (searchDraft !== "")
-        store.addDraft = searchDraft
       searchHeldHeight = wide ? 0 : listHeight
       searching = true
       clearSuggest()
@@ -426,6 +432,7 @@ PanelKeyCatcher {
       return
     }
     addField.text = draft
+    trackSubmittedText()
     addField.cursorPosition = draft.length
     fieldOpen = true
     viewCursor.index = -1
@@ -979,11 +986,26 @@ PanelKeyCatcher {
     weekAddColumn = weekColumns[weekColumn].key
     weekAddLater = weekAddColumn === "later" ? card.dueDay : ""
   }
-  readonly property string closeAfterAdd: pref("afterAdd")
-  // Enter (alternate false) does what "After adding a task" says,
-  // Shift+Enter the other: close (the field and the panel; the text stays
-  // the draft until Todoist has the task, so a failed add keeps it and its
-  // error), or keep the field open for the next task.
+  readonly property string submitAction: pref("afterAdd")
+  readonly property string alternateSubmitAction: submitAction === "keep" ? "close" : "keep"
+  // A reply can reach another monitor or a newly opened field. Only collapse the submitting field.
+  property int closeInputRequest: -1
+  onAddingChanged: if (!adding)
+    closeInputRequest = -1
+  // Track both edges of the last submitted UTF-16 unit. Editing before it
+  // shifts the range; removing it collapses the range, even if the next
+  // character happens to match. Appending can extend only its right edge.
+  TextSelection {
+    id: sentRange
+    document: (addField.editorItem as Controls.TextArea).textDocument
+  }
+  function trackSubmittedText() {
+    if (store.sentKept && addField.text.startsWith(store.pendingAddText)) {
+      const last = store.pendingAddText.length - 1
+      sentRange.selectionStart = last
+      sentRange.selectionEnd = last + 1
+    }
+  }
   function submit(alternate) {
     if (searching) {
       if (stops.length)
@@ -993,14 +1015,25 @@ PanelKeyCatcher {
     var text = addField.text
     if (text.trim() === "" || addBusy || !store.signedIn)
       return
-    var close = (closeAfterAdd === "close") !== !!alternate
+    var action = alternate ? alternateSubmitAction : submitAction
     if (!store.addFromField(text, addDay, view === "project" ? projectId : ""))
       return
-    if (close)
+    addField.prefixPasteRevision = -1
+    trackSubmittedText()
+    if (action === "close")
       root.closeView()
+    else if (action === "closeInput")
+      closeInputRequest = store.pendingAdd
   }
   Connections {
     target: root.store
+    // Both the visible field and the draft parked by Search belong to this account.
+    function onGenerationChanged() {
+      if (root.searching)
+        root.leaveSearch(false, false)
+      if (root.fieldOpen)
+        root.closeField(false)
+    }
     // A failure that arrives while this view shows the line is seen.
     function onAddUnseenChanged() {
       if (root.store.addUnseen)
@@ -1011,7 +1044,7 @@ PanelKeyCatcher {
     // way (the field stays open for the next task) stays, without the
     // spaces before it; text that no longer starts with it stays whole
     // (TodoStore.sentKept, per shell: the field may be another monitor's).
-    function onFieldAdded(sent, kept) {
+    function onFieldAdded(sent, kept, request) {
       var text = root.field.text
       var rest = root.store.afterAdd(text, sent, kept)
       if (!root.searching && rest !== text) {
@@ -1021,6 +1054,13 @@ PanelKeyCatcher {
         root.field.cursorPosition = Math.max(0, caret - (text.length - rest.length))
       }
       root.searchDraft = root.store.afterAdd(root.searchDraft, sent, kept)
+      if (root.searching || !root.fieldOpen || rest !== "" || text === rest || root.store.addError)
+        return
+      const requested = request === root.closeInputRequest && text === sent
+      const menu = root.fieldContextMenu()
+      // The reply can empty a restored field after its edit already finished in Settings.
+      if (requested || (!addField.inputActiveFocus && !(menu && menu.opened)))
+        root.closeField(requested)
     }
   }
   // The Quick Add tokens' colours (Model.quickAddRuns), on the band.
@@ -1205,7 +1245,12 @@ PanelKeyCatcher {
       suggest = null
       return
     }
+    // Assigning the completed suggestion replaces the document text, but
+    // the logical edit only replaces the word at the caret.
+    if (store.sentKept && !searching && suggest.start < store.pendingAddText.length)
+      store.sentKept = false
     addField.text = result.text
+    trackSubmittedText()
     addField.cursorPosition = result.caret
     addField.textEdited()
     addField.focusInput()
@@ -1300,6 +1345,7 @@ PanelKeyCatcher {
     // typed), or IPC `add`: the field open with the keys, the caret at the end.
     if (store.addDraft !== "") {
       addField.text = store.addDraft
+      trackSubmittedText()
       addField.cursorPosition = addField.text.length
     }
     // Read before addOnOpenUsed(), which clears it through the binding.
@@ -1317,9 +1363,8 @@ PanelKeyCatcher {
   function closed() {
     taskEditor.commit()
     store.flushCompletions()
-    // The add draft outlives the popup (search text never is one).
-    if (!searching)
-      store.addDraft = fieldOpen ? addField.text : ""
+    // Park the current draft on close. Search holds it separately from the query.
+    store.addDraft = searching ? searchDraft : fieldOpen ? addField.text : ""
     leaveSearch(false, false)
     fieldOpen = false
     clearSuggest()
@@ -1567,12 +1612,27 @@ PanelKeyCatcher {
       leftPadding: LayoutMirroring.enabled ? endPadding : startPadding
       rightPadding: LayoutMirroring.enabled ? startPadding : endPadding
       Accessible.name: fieldBox.placeholder
+      // Qt skips the document edit when a paste replaces a selection with
+      // identical text. The field still reports the successful paste.
+      readonly property bool selectsSubmittedText: root.store.sentKept && !root.searching && selectionEnd > selectionStart && selectionStart < root.store.pendingAddText.length
+      property int prefixPasteRevision: -1
+      property bool keyOverSelection: false
+      function endSelectionKey() {
+        keyOverSelection = false
+      }
+      onPasteRevisionChanged: if (pasteRevision >= 0)
+        prefixPasteRevision = selectsSubmittedText ? pasteRevision : -1
       onTextEdited: {
         // Typing ends the add's reason (see reasonKept for a search's).
         if (!root.reasonKept)
           root.store.addError = ""
-        if (root.store.sentKept && !root.searching && !text.startsWith(root.store.pendingAddText))
-          root.store.sentKept = false
+        if (root.store.sentKept && !root.searching) {
+          const sent = root.store.pendingAddText
+          root.store.sentKept = !keyOverSelection && prefixPasteRevision !== revision && text.startsWith(sent) && sentRange.selectionStart === sent.length - 1 && sentRange.selectionEnd >= sent.length
+          if (root.store.sentKept)
+            sentRange.selectionEnd = sent.length
+        }
+        prefixPasteRevision = -1
         if (root.searching)
           root.query = text
         root.suggestDismissed = false
@@ -1591,6 +1651,11 @@ PanelKeyCatcher {
       onCursorPositionChanged: root.updateSuggest()
       onKeyPressed: function (event) {
         root.fieldKey(event)
+        // Qt dispatches the native edit after this handler. Remember the
+        // selection until textEdited, even if the replacement spells the same.
+        keyOverSelection = !event.accepted && selectsSubmittedText
+        if (keyOverSelection)
+          Qt.callLater(endSelectionKey)
       }
     }
     FoamyIcon {
@@ -2665,8 +2730,8 @@ PanelKeyCatcher {
         }
       }
     }
-    // What the keys do now. Adding: Enter and Shift+Enter as "After adding
-    // a task" sets them (Enter retries an add Todoist refused), Esc; while
+    // What the keys do now. Adding: Enter and Shift+Enter as "Action on submit"
+    // sets them (Enter retries an add Todoist refused), Esc; while
     // the suggestion list shows, its keys (Enter adds when the word already
     // is the highlighted entry; Tab inserts then). The Week board's keys
     // while it has them; in Wide's lists, the keys of the task they act on.
@@ -2676,9 +2741,13 @@ PanelKeyCatcher {
       visible: (root.keyHintsShown && !root.addEmpty) || root.weekHintsShown || root.rowHintsTask !== null
       // On the footer's line (beside the taller Todoist action in Week).
       anchors.verticalCenter: parent ? parent.verticalCenter : undefined
-      spacing: FoamyStyle.gapLarge
-      readonly property bool closing: root.closeAfterAdd === "close"
-      readonly property string enterText: closing ? FoamyI18n.t("Add and close") : FoamyI18n.t("Add, keep typing")
+      spacing: !root.wide && root.suggestTyped ? FoamyStyle.gapSmall : FoamyStyle.gapLarge
+      function submitHint(action) {
+        if (action === "keep")
+          return FoamyI18n.t("Add, keep typing")
+        return action === "closeInput" ? FoamyI18n.t("Add, close input") : FoamyI18n.t("Add, close panel")
+      }
+      readonly property string enterText: submitHint(root.submitAction)
       readonly property var hints: root.weekHintsShown ? [
         {
           key: "t",
@@ -2728,7 +2797,7 @@ PanelKeyCatcher {
         },
         {
           key: "⇧↵",
-          text: closing ? FoamyI18n.t("Add, keep typing") : FoamyI18n.t("Add and close")
+          text: submitHint(root.alternateSubmitAction)
         },
         {
           key: "Esc",

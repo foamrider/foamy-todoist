@@ -27,8 +27,8 @@ FoamySettingsPage {
   // account can't be used (under the token form, or under the signed-in
   // row: a sign-out the keyring refused).
   readonly property string accountMessage: store.tokenError !== "" ? store.tokenError : tokenInput.pasteError !== "" ? FoamyI18n.t(tokenInput.pasteError) : store.account === "unavailable" || store.account === "error" ? store.accountError : ""
-  // The widest short choice: every dropdown is drawn this wide.
-  readonly property real dropdownWidth: Math.max(panelWidth.compactNaturalWidth, afterAdd.compactNaturalWidth, openOn.compactNaturalWidth, othersTasks.compactNaturalWidth, barCount.compactNaturalWidth, refreshSeconds.compactNaturalWidth)
+  // Leave a text inset beyond the measured label so font rounding cannot elide the last word.
+  readonly property real dropdownWidth: Math.max(panelWidth.compactNaturalWidth, afterAdd.compactNaturalWidth, openOn.compactNaturalWidth, othersTasks.compactNaturalWidth, barCount.compactNaturalWidth, refreshSeconds.compactNaturalWidth) + FoamyStyle.gap
 
   // Sign out asks first: the signed-in row turns into the question, with
   // Cancel and the destructive Sign out. Cancel, Esc, leaving the page or
@@ -229,19 +229,23 @@ FoamySettingsPage {
       width: parent.width
       compact: true
       compactWidth: page.dropdownWidth
-      label: FoamyI18n.t("After adding a task")
+      label: FoamyI18n.t("Action on submit")
       value: page.pref("afterAdd")
       enabled: !page.saving
       queue: page.prefs
       queueKey: "afterAdd"
       options: [
         {
-          value: "close",
-          label: FoamyI18n.t("Close the panel")
+          value: "keep",
+          label: FoamyI18n.t("Keep input open")
         },
         {
-          value: "keep",
-          label: FoamyI18n.t("Keep the field open")
+          value: "closeInput",
+          label: FoamyI18n.t("Close input")
+        },
+        {
+          value: "close",
+          label: FoamyI18n.t("Close panel")
         }
       ]
       onChanged: function (value) {

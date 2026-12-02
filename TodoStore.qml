@@ -505,11 +505,8 @@ QtObject {
   // every view drops the text where it is unchanged (fieldAdded).
   property int pendingAdd: -1
   property string pendingAddText: ""
-  // Every view's field (and the draft) still starts with the text on its
-  // way: only then is the rest "typed after it" once added. An edit that
-  // breaks the prefix in any view clears it (TodoView writes it), so a
-  // draft typed afresh that starts the same ("Buy milk" sent, then "Buy
-  // milkshakes") stays whole on every monitor. Read once per reply.
+  // Whether the original submitted prefix survived the user's edits.
+  // A replacement is a new draft even when it has the same spelling.
   property bool sentKept: false
   readonly property bool addPending: pendingAdd >= 0
   // Why the field's last add failed, or its warning ("" when it worked):
@@ -531,7 +528,7 @@ QtObject {
     addErrorKind = ""
   }
   // `kept`: sentKept as the reply came (what stays: afterAdd).
-  signal fieldAdded(string text, bool kept)
+  signal fieldAdded(string text, bool kept, int request)
   function addFromField(text, dueDate, projectId) {
     if (addPending)
       return false
@@ -547,9 +544,9 @@ QtObject {
   }
   // A field's or the draft's text once `sent` was added: what was typed
   // after it (Model.typedAfter) while every edit kept it in front, else
-  // the text, cleared only where it still is the sent one.
+  // the whole replacement draft.
   function afterAdd(text, sent, kept) {
-    return kept ? Model.typedAfter(text, sent) : text === sent ? "" : text
+    return kept ? Model.typedAfter(text, sent) : text
   }
   onAddFinished: function (request, ok, message, kind) {
     if (request !== pendingAdd)
@@ -570,7 +567,7 @@ QtObject {
     // What was added leaves the draft; text typed after it stays (as in
     // the field).
     addDraft = afterAdd(addDraft, sent, kept)
-    fieldAdded(sent, kept)
+    fieldAdded(sent, kept, request)
   }
 
   // ---- the helper queue ---------------------------------------------------------
