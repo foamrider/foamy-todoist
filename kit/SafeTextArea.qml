@@ -1,4 +1,4 @@
-// foamy-kit 0.17.2 6d09c48b699882cb62d9a56934818b4853fc7be6baf6ecf659ab47f48ac06535 — do not edit; change foamy-kit and run sync
+// foamy-kit 0.17.3 45169ba92a11823d6084a167905f5ab65e55e9a1146f69502c636165d4c1685f — do not edit; change foamy-kit and run sync
 import QtQuick
 import QtQuick.Controls as Controls
 import qs.Commons
@@ -11,7 +11,10 @@ import qs.Ui
 // Paste (Ctrl+V, Shift+Insert, the context menu, middle-click) goes through
 // FoamyClipboard (kit/clipboard.sh `multiline`): bounded to 16 KiB, NUL-free,
 // 2 s deadline, line breaks kept as "\n", and a late result never overwrites
-// newer typing, navigation or a closed form.
+// newer typing, navigation or a closed form. A middle button released
+// while another button holds the pointer on the field (a chord) pastes the
+// same way, where the editor's last press was.
+// Not covered: an assistive client's own paste call (README, "Paste bounds").
 //
 //   SafeTextArea {
 //     width: parent.width
@@ -146,8 +149,22 @@ Flickable {
   // The focus went into the field's own context menu: the edit goes on
   // until the menu closes without giving the focus back.
   property bool _finishAfterMenu: false
+  // A middle release reached the editor (editor.onReleased): it is
+  // read-only until _endNativePasteBlock(), which puts the view back at
+  // _nativePasteScroll and, while _nativePastePending (cancelPaste() ends
+  // that), pastes at _nativePasteAt. Both hold only for the text the
+  // release found (_nativePasteRevision).
+  property bool _nativePasteBlocked: false
+  property bool _nativePastePending: false
+  property point _nativePasteAt: Qt.point(0, 0)
+  property int _nativePasteRevision: -1
+  property real _nativePasteScroll: 0
+  // Qt's own "selecting with the left button" flag, mirrored
+  // (editor.onPressed): a release then only ends the selection.
+  property bool _selecting: false
 
   function cancelPaste() {
+    _nativePastePending = false
     pasteRevision = -1
     clipboard.cancel()
   }
@@ -168,6 +185,50 @@ Flickable {
   }
   function focusInput() {
     editor.forceActiveFocus()
+  }
+  // Ends the block of editor.onReleased: the editor edits again, always.
+  // The block moved the cursor to the end twice (QQuickTextEdit::
+  // setReadOnly) and scrolled the view there, so the view goes back first.
+  // The middle release then pastes the bounded way, at the editor's press,
+  // unless the paste was cancelled (cancelPaste), the editor lost the
+  // focus or the text changed: this never takes the focus and never edits
+  // a text the release did not find. Runs once per block: from
+  // Qt.callLater, or before a key that arrives first.
+  function _endNativePasteBlock() {
+    if (!_nativePasteBlocked)
+      return
+    // The text changed since the release (a caller loaded another draft):
+    // the paste and the saved view belong to the old text.
+    var stale = _nativePasteRevision !== revision
+    var start = editor.selectionStart
+    var end = editor.selectionEnd
+    var atStart = editor.cursorPosition === start
+    var view = contentY
+    var found = revision
+    _nativePasteBlocked = false
+    // The caller's handlers ran with that (read-only, cursor), and run
+    // again when the cursor is placed. A text they loaded there is theirs,
+    // with its caret and view; a cancelPaste() from there counts, so the
+    // pending flag is read last.
+    var paste = false
+    if (revision !== found) {
+      // Nothing to put back.
+    } else if (stale) {
+      // Qt moved the cursor to the end with the editor editable again, and
+      // the view with it: the caret or selection set in the new text goes
+      // back, and then its view.
+      editor.select(atStart ? end : start, atStart ? start : end)
+      contentY = Math.max(0, Math.min(view, contentHeight - height))
+    } else {
+      contentY = Math.max(0, Math.min(_nativePasteScroll, contentHeight - height))
+      if (_nativePastePending && editor.activeFocus) {
+        editor.cursorPosition = editor.positionAt(_nativePasteAt.x, _nativePasteAt.y)
+        paste = _nativePastePending && revision === found
+      }
+    }
+    _nativePastePending = false
+    if (paste)
+      requestPaste(true)
   }
   function redo() {
     // Programmatic TextEdit actions do not emit textEdited; menu edits must.
@@ -309,6 +370,8 @@ Flickable {
     Accessible.multiLine: true
     activeFocusOnTab: true
     persistentSelection: true
+    // Read-only for the time of a middle release (onReleased).
+    readOnly: root._nativePasteBlocked
     selectByMouse: true
     textFormat: TextEdit.PlainText
 
@@ -361,6 +424,11 @@ Flickable {
     }
 
     Keys.onPressed: function (event) {
+      // A key queued behind a middle release must find the editor editable.
+      // Not every key press has a shortcut override before it (see
+      // Keys.onShortcutOverride): the key after a partial multi-key
+      // shortcut has none, nor one an input method sends to the item.
+      root._endNativePasteBlock()
       // The caller sees every key first (Ctrl+Enter to save, Escape).
       event.accepted = false
       root.keyPressed(event)
@@ -378,6 +446,12 @@ Flickable {
         event.accepted = true
       }
     }
+    // The override comes before the key: one queued behind a middle release
+    // must find the editor editable here (a read-only editor claims no
+    // shortcuts, so a window shortcut would take the key).
+    Keys.onShortcutOverride: function (event) {
+      root._endNativePasteBlock()
+    }
     // Opening the context menu moves the focus into it. That is not the end
     // of the edit: the caller must not save or hide the field then (the
     // menu's Paste needs it shown); editingFinished waits for the menu.
@@ -388,6 +462,78 @@ Flickable {
     else
       root._finishEditing()
     onCursorRectangleChanged: root._followCursor()
+    // Workaround for Qt 6.12 (QQuickTextControlPrivate::mouseReleaseEvent):
+    // Qt pastes the primary selection itself, the whole of it on the UI
+    // thread, when a middle release reaches an editable editor that is not
+    // selecting with the left button.
+    // - Trigger: the MouseArea below takes a plain middle click, but the
+    //   editor still gets the release while it holds the pointer for another
+    //   button. For example: left pressed in the field, middle pressed
+    //   outside it, left released, then middle; or middle pressed outside
+    //   it, left pressed and released in the field, then middle released.
+    // - Why not the normal interface: no QML item can keep that release from
+    //   the editor, and Qt has no switch for this paste. So the editor is
+    //   read-only when the release arrives: this signal comes before Qt's
+    //   own handling of the release, and Qt pastes only into an editable
+    //   editor. Nothing is emitted after it, hence Qt.callLater.
+    // - Qt does not paste when the release ends a left-button selection
+    //   (its `mousePressed` flag); _selecting mirrors that flag, and such a
+    //   release is left to Qt.
+    // - Regression tests: tests/qml/TextArea.qml (middleReleaseAtEditor and the
+    //   steps after it).
+    // - Remove when Qt offers a way to turn off primary-selection paste for
+    //   a text item, or stops reading the selection itself.
+    // `event` holds the position of the editor's last press, not of the
+    // release.
+    onReleased: function (event) {
+      if (root._selecting) {
+        root._selecting = false
+        return
+      }
+      if (event.button !== Qt.MiddleButton || readOnly)
+        return
+      // A read-only editor takes no input method, which would leave a
+      // composition half done. It ends first, as for a click elsewhere in
+      // the text (deselect() runs QQuickTextControlPrivate::commitPreedit):
+      // the input method commits it, or Qt drops it.
+      if (inputMethodComposing)
+        deselect()
+      // All that the end of the block needs is stored first: making the
+      // editor read-only scrolls the view and runs the caller's handlers
+      // (cursor, read-only), which can load another text or end the paste.
+      // Only an editor that has the focus now pastes: the focus can come
+      // back before the block ends.
+      root._nativePasteScroll = root.contentY
+      root._nativePasteAt = Qt.point(event.x, event.y)
+      root._nativePasteRevision = root.revision
+      root._nativePastePending = activeFocus
+      root._nativePasteBlocked = true
+      // The view goes back at once, in the same text: Qt maps a press that
+      // comes before the block ends through the view as it is then.
+      if (root.revision === root._nativePasteRevision)
+        root.contentY = Math.max(0, Math.min(root._nativePasteScroll, root.contentHeight - root.height))
+      Qt.callLater(root._endNativePasteBlock)
+    }
+    // Qt's `mousePressed`, written on every press the editor's control
+    // handles (qquicktextcontrol.cpp, mousePressEvent).
+    onPressed: function (event) {
+      // A press that comes before the block of a middle release ended is
+      // the newer gesture: the editor edits again, and that release pastes
+      // nothing (its paste would move the caret this press sets).
+      root._nativePastePending = false
+      root._endNativePasteBlock()
+      root._selecting = selectByMouse && event.button === Qt.LeftButton
+    }
+    // Qt holds back a press with the left button down and drops it when the
+    // press-and-hold time passes without a drag (QQuickPressHandler::
+    // timerEvent): its flag then never became true. Not accepted, so Qt
+    // goes on as without this handler. After a double click Qt had the
+    // press already; the mirror is then wrong on the safe side (a middle
+    // release is blocked).
+    onPressAndHold: function (event) {
+      event.accepted = false
+      root._selecting = false
+    }
     onTextChanged: {
       // A longer text from elsewhere (the caller's `text`, an input method)
       // is cut at the end.
@@ -400,12 +546,18 @@ Flickable {
     onTextEdited: root.textEdited()
 
     // Consume the primary-selection paste: Qt's own would read the selection.
+    // A middle release this does not get: editor.onReleased.
     MouseArea {
       acceptedButtons: Qt.MiddleButton
       anchors.fill: parent
 
       onClicked: root.requestPaste(true)
       onPressed: function (mouse) {
+        // Newer than a middle release whose block is still on, as a press
+        // at the editor is (editor.onPressed): this click pastes, not that
+        // release.
+        root._nativePastePending = false
+        root._endNativePasteBlock()
         editor.forceActiveFocus()
         editor.cursorPosition = editor.positionAt(mouse.x, mouse.y)
       }
