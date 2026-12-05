@@ -452,6 +452,10 @@ impl State {
         }
     }
 
+    pub fn account(&self) -> Option<&str> {
+        self.user.as_ref()?.get("id")?.as_str()
+    }
+
     pub fn is_full(&self) -> bool {
         self.sync_token == "*"
     }

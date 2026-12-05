@@ -12,9 +12,9 @@ How the lists are made:
 
 ## `foamy-todoist-helper`
 
-- `bin/aarch64/foamy-todoist-helper`: sha256 `986cdc2f844de7d86bd81a2b15531b4baeb0c034aecfde1ca5e137a39e184d0f`
-- `bin/x86_64/foamy-todoist-helper`: sha256 `084b34863ef4df8636794945a18c8083b45d3ca91ba66b45ea71175c86f49b02`
-- `native/native.pin`: source `903cdbfa88df9f3bcac44b1cf2f31a8094fe1a51f8709dd0ad0ff6e178d80c4d`, toolchain 1.99.1
+- `bin/aarch64/foamy-todoist-helper`: sha256 `157fa07af8359249574dd487e5bf52db9035a0ee216298b965d6d88c60107287`
+- `bin/x86_64/foamy-todoist-helper`: sha256 `307c851e72a9ae93fde8e1c5e8e32c00b8ae36ec702ff876e96526df02567db0`
+- `native/native.pin`: source `8f992dc2e2485c7427aacf33c9072fa6a07df85910afddfc1d23d9f76c22682d`, toolchain 1.99.1
 
 ### Crates linked into `foamy-todoist-helper`
 

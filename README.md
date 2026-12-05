@@ -503,6 +503,16 @@ bindd = MODS SHIFT, KEY, Add a Todoist task, exec, omarchy-shell foamy.todoist a
 - The API token lives in your keyring (Secret Service, through
   `secret-tool`, as "Foamy Todoist API token"). It is never written to a
   file, a log or the settings, and never passed on a command line.
+- Task changes and description reads carry the account ID from the panel.
+  The helper checks it against the verified ID stored with the token before
+  sending a request. If another client switches accounts while Undo or the
+  task editor is open, the panel clears the old session. Choose **Retry**
+  to load the current account. An existing token is upgraded on the first
+  full refresh, without signing in again. Quick Add becomes available once
+  the account is known. A verified token identifies the account even when
+  its cache is missing. Switching accounts clears Quick Add drafts and the
+  previous project selection. If the selected project disappears, choose
+  another view to submit the draft.
 - `$XDG_CACHE_HOME/foamy-todoist/cache.json` (else
   `~/.cache/foamy-todoist/`, owner-only) keeps the open tasks, projects,
   sections, your personal labels, the names and emails of the people you

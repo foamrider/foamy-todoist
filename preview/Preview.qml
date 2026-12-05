@@ -126,15 +126,11 @@ Item {
     // The fixtures assign one task to someone else: show it, as an example.
     store.othersTasks = "show"
     // A completion whose outcome is unknown: the list's row, a Week card, the pane.
-    if (previewState === "unconfirmed" || previewState === "wide-week-unconfirmed" || previewState === "wide-task-unconfirmed" || previewState === "wide-task-long-place")
-      store.unconfirmed = {
-        "t4": true
-      }
-    // Its completion sent, the reply not in yet.
-    if (previewState === "wide-task-sent")
-      store.sending = {
-        "t4": true
-      }
+    const unknown = ["unconfirmed", "wide-week-unconfirmed", "wide-task-unconfirmed", "wide-task-long-place"].indexOf(previewState) >= 0
+    if (unknown || previewState === "wide-task-sent")
+      store.changeOperations(new Map().set("t4", {
+        state: unknown ? "unconfirmed" : "sending"
+      }))
     view.editingSettings = previewState.indexOf("settings") >= 0
     view.preferences = previewState === "settings-open-command" ? {
       openCommand: "omarchy-launch-or-focus-webapp Todoist {url}"

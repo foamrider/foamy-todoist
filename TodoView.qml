@@ -143,11 +143,11 @@ PanelKeyCatcher {
   }, 0) : 0
   readonly property var store: TodoStore
   readonly property var rows: !live || weekShown ? [] : Model.rows(store.model, listView, store.today, {
-    struck: store.struck,
-    moves: store.shownMoves,
-    hidden: store.sending,
+    struck: store.operationViews.struck,
+    moves: store.operationViews.shownMoves,
+    hidden: store.operationViews.sending,
     hideOthers: store.hideOthers,
-    unconfirmed: store.unconfirmed,
+    unconfirmed: store.operationViews.unconfirmed,
     overdueOpen: overdueOpen,
     weekStart: weekStart,
     projectId: projectId,
@@ -155,11 +155,11 @@ PanelKeyCatcher {
   })
   // The Week view's columns, only while it shows.
   readonly property var weekColumns: live && weekShown ? Model.weekColumns(store.model, store.today, {
-    struck: store.struck,
-    moves: store.shownMoves,
-    hidden: store.sending,
+    struck: store.operationViews.struck,
+    moves: store.operationViews.shownMoves,
+    hidden: store.operationViews.sending,
     hideOthers: store.hideOthers,
-    unconfirmed: store.unconfirmed
+    unconfirmed: store.operationViews.unconfirmed
   }) : []
   readonly property int weekCount: weekColumns.reduce(function (sum, column) {
     return sum + column.cards.length
@@ -248,7 +248,7 @@ PanelKeyCatcher {
   }
   function usable(stop) {
     if (stop === addStop || stop === searchStop)
-      return heroBand.buttonsActive && store.signedIn
+      return heroBand.buttonsActive && canEditField
     if (stop === menuStop)
       return heroBand.buttonsActive
     if (stop === switchStop)
@@ -310,6 +310,8 @@ PanelKeyCatcher {
     weekPaneOpen = false
   }
   // The band's field: add or search, over the title row.
+  // The field is shared with Search, whose query can become a new task.
+  readonly property bool canEditField: store.signedIn && store.accountId !== ""
   property bool fieldOpen: false
   readonly property bool adding: fieldOpen && !searching
   readonly property bool fieldFocused: addField.inputActiveFocus
@@ -321,7 +323,7 @@ PanelKeyCatcher {
   }
   // The add field, open and with the keys (search mode ends).
   function openAdd() {
-    if (!store.signedIn)
+    if (!canEditField)
       return
     if (editingSettings)
       root.settingsClosed()
@@ -361,7 +363,7 @@ PanelKeyCatcher {
     if (menuOpen)
       menu.close()
     clearSuggest()
-    addField.text = ""
+    addField.clear()
     if (hadKeys) {
       viewCursor.index = addStop
       viewCursor.byKeys = !!fromKeyboard
@@ -382,7 +384,7 @@ PanelKeyCatcher {
     closeField(false)
   }
   function startSearch() {
-    if (!store.signedIn)
+    if (!canEditField)
       return
     if (editingTask !== "")
       closeTask(false)
@@ -416,7 +418,7 @@ PanelKeyCatcher {
     searching = false
     searchHeldHeight = 0
     query = ""
-    var draft = searchDraft
+    var draft = canEditField ? searchDraft : ""
     searchDraft = ""
     if (restore === false || draft === "") {
       addField.text = ""
@@ -442,7 +444,7 @@ PanelKeyCatcher {
   // an add draft aside, which would come back in the field).
   function addQuery() {
     var text = query.trim()
-    if (text === "" || searchDraft !== "")
+    if (!canEditField || !searching || text === "" || searchDraft !== "")
       return
     leaveSearch(true, false)
     // The text hides the placeholder that would name a remembered Week
@@ -515,8 +517,8 @@ PanelKeyCatcher {
   }
   FoamyMenu {
     id: dateMenu
-    onAboutToOpen: root.store.holdUndo(true)
-    onClosed: root.store.holdUndo(false)
+    onAboutToOpen: root.store.holdUndo(root, true)
+    onClosed: root.store.holdUndo(root, false)
     FoamyMenuItem {
       objectName: "dateToday"
       checked: root.dateMenuDay === root.store.today
@@ -820,9 +822,9 @@ PanelKeyCatcher {
   // while the view is live (as the rows).
   readonly property bool overviewShown: paneOpen && !paneShown
   readonly property var overviewData: live && overviewShown ? Model.overview(store.model, listView, store.today, {
-    hidden: store.sending,
+    hidden: store.operationViews.sending,
     hideOthers: store.hideOthers,
-    struck: store.struck,
+    struck: store.operationViews.struck,
     weekStart: weekStart,
     projectId: projectId,
     query: query,
@@ -873,6 +875,8 @@ PanelKeyCatcher {
   // A label: the list filtered by it, through search (`@name`, its spaces
   // escaped as Quick Add reads them).
   function searchLabel(name) {
+    if (!canEditField)
+      return
     startSearch()
     var text = "@" + String(name).replace(/ /g, "\\ ")
     addField.text = text
@@ -1013,7 +1017,7 @@ PanelKeyCatcher {
       return
     }
     var text = addField.text
-    if (text.trim() === "" || addBusy || !store.signedIn)
+    if (!adding || !canEditField || text.trim() === "" || addBusy)
       return
     var action = alternate ? alternateSubmitAction : submitAction
     if (!store.addFromField(text, addDay, view === "project" ? projectId : ""))
@@ -1029,10 +1033,27 @@ PanelKeyCatcher {
     target: root.store
     // Both the visible field and the draft parked by Search belong to this account.
     function onGenerationChanged() {
+      root.dateMenuTask = ""
+      dateMenu.close()
+      root.editingTask = ""
+      root.clearSelection()
+      if (root.view === "project") {
+        root.view = "today"
+        root.projectId = ""
+      }
       if (root.searching)
         root.leaveSearch(false, false)
-      if (root.fieldOpen)
-        root.closeField(false)
+      root.closeField(false)
+      for (const field of [addField, taskEditor.contentField, taskEditor.dueField, taskEditor.deadlineField, taskEditor.descriptionField]) {
+        field.clear()
+        const editor = field.editorItem as Controls.TextArea
+        if (editor.canUndo || editor.canRedo) {
+          // Qt keeps history on an empty-to-empty assignment. Reset the closed
+          // document before another account can reopen the same editor.
+          field.text = " "
+          field.text = ""
+        }
+      }
     }
     // A failure that arrives while this view shows the line is seen.
     function onAddUnseenChanged() {
@@ -1330,7 +1351,8 @@ PanelKeyCatcher {
       next = "today"
     // The draft comes back with why its add failed (the reply may have
     // come after the popup closed); setView clears the error otherwise.
-    var draftError = store.addDraft !== "" ? store.addError : ""
+    var draft = canEditField ? store.addDraft : ""
+    var draftError = draft !== "" ? store.addError : ""
     var draftKind = store.addErrorKind
     editingTask = ""
     paneTask = ""
@@ -1343,8 +1365,8 @@ PanelKeyCatcher {
     focusList()
     // An add draft from before (the popup closed while it was being
     // typed), or IPC `add`: the field open with the keys, the caret at the end.
-    if (store.addDraft !== "") {
-      addField.text = store.addDraft
+    if (draft !== "") {
+      addField.text = draft
       trackSubmittedText()
       addField.cursorPosition = addField.text.length
     }
@@ -1352,19 +1374,26 @@ PanelKeyCatcher {
     var addWanted = addOnOpen
     if (addWanted)
       root.addOnOpenUsed()
-    if (addWanted || (store.addDraft !== "" && !editingSettings))
-      Qt.callLater(openAdd)
-    else if (store.addDraft !== "")
+    if (draft !== "")
       fieldOpen = true
+    if (canEditField && (addWanted || (draft !== "" && !editingSettings))) {
+      const generation = store.generation
+      Qt.callLater(function () {
+        if (root.active && root.store.generation === generation)
+          root.openAdd()
+      })
+    }
     store.refreshIfStale(30000)
   }
   // Closing sends the completions still in their undo window at once, and
   // the editor's field that had the keys.
   function closed() {
     taskEditor.commit()
+    dateMenu.close()
+    taskEditor.menu.close()
     store.flushCompletions()
     // Park the current draft on close. Search holds it separately from the query.
-    store.addDraft = searching ? searchDraft : fieldOpen ? addField.text : ""
+    store.addDraft = !canEditField ? "" : searching ? searchDraft : fieldOpen ? addField.text : ""
     leaveSearch(false, false)
     fieldOpen = false
     clearSuggest()
@@ -1391,7 +1420,7 @@ PanelKeyCatcher {
   }
   // The popup builds this view on its first open with `active` already true.
   // A menu of days open as the view goes: its undo hold goes too.
-  Component.onDestruction: store.holdUndo(false)
+  Component.onDestruction: store.holdUndo(root, false)
   Component.onCompleted: if (active) {
     prepare()
     releaseHeight()
@@ -1561,7 +1590,7 @@ PanelKeyCatcher {
       FoamyAction {
         id: addAction
         objectName: "addAction"
-        visible: root.store.signedIn
+        visible: root.canEditField
         iconName: "plus"
         tooltipText: FoamyI18n.t("Add a task")
         hasCursor: viewCursor.at(root.addStop)
@@ -1573,7 +1602,7 @@ PanelKeyCatcher {
       FoamyAction {
         id: searchAction
         objectName: "searchAction"
-        visible: root.store.signedIn
+        visible: root.canEditField
         iconName: "search"
         tooltipText: FoamyI18n.t("Search")
         hasCursor: viewCursor.at(root.searchStop)
@@ -1597,6 +1626,7 @@ PanelKeyCatcher {
     SafeTextField {
       id: addField
       objectName: "addField"
+      enabled: root.canEditField && root.fieldOpen
       anchors.fill: parent
       // The band's title size (the band can't set it: its field is fieldBox).
       font.pixelSize: FoamyStyle.font.title
@@ -2253,7 +2283,7 @@ PanelKeyCatcher {
           // failures, such as a locked keyring, can pass: Retry.
           readonly property bool opensSettings: stateBox.kind === "signedOut" || stateBox.code === "INVALID_TOKEN"
           // No match: the query as a new task.
-          readonly property bool addsQuery: stateBox.kind === "empty" && root.searchActive && root.searchDraft === ""
+          readonly property bool addsQuery: root.canEditField && stateBox.kind === "empty" && root.searchActive && root.searchDraft === ""
           visible: stateBox.kind === "signedOut" || stateBox.kind === "failed" || stateBox.kind === "accountError" || addsQuery
           anchors.horizontalCenter: parent.horizontalCenter
           text: addsQuery ? FoamyI18n.t("Add as a task") : opensSettings ? FoamyI18n.t("Open settings") : FoamyI18n.t("Retry")

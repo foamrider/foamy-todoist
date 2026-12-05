@@ -44,6 +44,11 @@ QtObject {
   // ---- the data ------------------------------------------------------------------
   property var snapshot: null
   readonly property bool loaded: snapshot !== null
+  // Until the first snapshot, a verified sign-in can already own Quick Add.
+  readonly property string accountId: {
+    const owner = loaded ? snapshot.user : user
+    return owner && Model.validId(owner.id) ? owner.id : ""
+  }
   // Indexed once per snapshot (Model.index); views and counts read this.
   property var model: Model.index(null)
   onSnapshotChanged: model = Model.index(snapshot)
@@ -97,125 +102,169 @@ QtObject {
   // next open (this shell session only, never on disk).
   property string addDraft: ""
 
-  // ---- completions -----------------------------------------------------------------
-  // Completed in the panel and still undoable: {id: true}. They are sent
-  // together once no completion was added for `undoMs`, or when the popup
-  // closes. Then they are `sending` (hidden) until the reply says.
+  // ---- completions and moves -------------------------------------------------------
+  // What the panel is doing to a task, one operation per task at a time:
+  // An insertion-ordered Map from task ID to {state, day}:
+  //   "struck"       completed in the panel, still undoable
+  //   "move"         moved to `day` ("" for no date), still undoable
+  //   "sending"      the completion was sent: hidden until the reply says
+  //   "moveSent"     the move was sent: shown at `day` until the reply
+  //   "unconfirmed"  the completion's apply call failed as a whole (no
+  //                  reply, a timeout, the network): Todoist may have done
+  //                  it (a recurring task may have moved on). It shows, but
+  //                  can't be completed or moved again until a fresh
+  //                  snapshot says what happened.
+  // Completing a moved task drops its move; nothing else changes a task's
+  // operation until it settles. Struck and moved tasks are sent together
+  // once no completion or move was added for `undoMs`, or when the popup
+  // closes. A typed date on its way (an editor save) and a failed move's
+  // reason (moveErrors) are not operations: either can stand beside one.
   readonly property int undoMs: 4000
-  property var struck: ({})
-  property var sending: ({})
-  // Sent completions whose apply call failed as a whole (no reply, a
-  // timeout, the network): Todoist may have done them (a recurring task
-  // may have moved on). They show, but can't be completed or moved again
-  // until the next snapshot says what happened.
-  property var unconfirmed: ({})
+  property var operations: new Map()
+  // The views the rows and the editor read ({id: true}; moves {id: day}).
+  readonly property var operationViews: Model.operationViews(operations)
+  readonly property var struck: operationViews.struck
+  readonly property var sending: operationViews.sending
+  readonly property var unconfirmed: operationViews.unconfirmed
+  readonly property var moves: operationViews.moves
+  readonly property var movesSent: operationViews.movesSent
   readonly property int struckCount: Object.keys(struck).length
-  // Moved to another day in the panel and still undoable: {id: day} (""
-  // for no date). They go with the completions when the undo window ends;
-  // `movesSent` keeps showing them until the reply has the new snapshot.
-  property var moves: ({})
-  property var movesSent: ({})
   // Why a task's last move failed ({id: message}), for its editor (in Small
   // the list's error line is out of sight); a new move of it clears it.
-  property var moveErrors: ({})
-  // What the rows show: the sent moves, and the waiting ones over them.
-  readonly property var shownMoves: Object.assign({}, movesSent, moves)
+  property var moveErrors: Model.dict()
+  // What the rows show: the sent moves and the waiting ones.
+  readonly property var shownMoves: operationViews.shownMoves
   readonly property bool pending: struckCount > 0 || Object.keys(moves).length > 0
   property Timer undoWindow: Timer {
     interval: store.undoMs
     onTriggered: store.flushCompletions()
   }
+  // A task's operation state, "" for none.
+  function operationState(id) {
+    var op = operations.get(id)
+    return op ? op.state : ""
+  }
+  // Keep insertion order even for numeric IDs. A new state takes its
+  // place at the end; changing a waiting move's day keeps its place.
+  function changeOperations(changes) {
+    if (!changes.size)
+      return
+    var next = new Map(operations)
+    changes.forEach(function (op, id) {
+      var old = next.get(id)
+      if (!op || (old && old.state !== op.state))
+        next.delete(id)
+      if (op)
+        next.set(id, op)
+    })
+    operations = next
+  }
+  // A reply settles only the tasks it sent that are still in that state.
+  function settleOperations(ids, from, to) {
+    var changes = new Map()
+    ids.forEach(function (id) {
+      if (store.operationState(id) === from)
+        changes.set(id, to)
+    })
+    changeOperations(changes)
+  }
+  function endOperations(states) {
+    var changes = new Map()
+    operations.forEach(function (op, id) {
+      if (states.indexOf(op.state) >= 0)
+        changes.set(id, null)
+    })
+    changeOperations(changes)
+  }
+  // No operation, or a move still in its undo window: a completion or a
+  // new move may take its place.
+  function canChange(id) {
+    var state = operationState(id)
+    return state === "" || state === "move"
+  }
   function complete(id) {
-    if (!signedIn || !Model.validId(id) || Model.has(struck, id) || Model.has(sending, id) || Model.has(unconfirmed, id) || Model.has(movesSent, id))
+    if (!signedIn || !Model.validId(id) || !canChange(id))
       return
     // Completed instead of moved.
-    if (Model.has(moves, id))
-      undoMove(id)
-    var next = Object.assign({}, struck)
-    next[id] = true
-    struck = next
-    undoWindow.restart()
+    changeOperations(new Map().set(id, {
+      state: "struck"
+    }))
+    settleWindow()
   }
   // A row's Undo: its completion or its move.
   function undo(id) {
-    if (Model.has(moves, id))
+    var state = operationState(id)
+    if (state === "move")
       return undoMove(id)
-    if (!Model.has(struck, id))
+    if (state !== "struck")
       return
-    var next = Object.assign({}, struck)
-    delete next[id]
-    struck = next
+    settleOperations([id], "struck", null)
     if (!pending)
       undoWindow.stop()
   }
+  // Only a move still in its undo window: a sent one waits for its reply.
   function undoMove(id) {
-    var next = Object.assign({}, moves)
-    delete next[id]
-    moves = next
+    settleOperations([id], "move", null)
     if (!pending)
       undoWindow.stop()
   }
   // Space: completes; again (or on a moved row) undoes, as the row's Undo.
   function toggleComplete(id) {
-    if (Model.has(struck, id) || Model.has(moves, id))
+    var state = operationState(id)
+    if (state === "struck" || state === "move")
       undo(id)
     else
       complete(id)
   }
+  // Whether an editor save of task `id` is waiting or running.
+  function savingTask(id) {
+    return [current].concat(queue).some(function (job) {
+      return !!job && job.extra.update === id
+    })
+  }
   // The completions and moves whose undo window ended (or the popup
   // closed), in one apply call per 100.
   function flushCompletions() {
+    if (holdingUndo)
+      return
     undoWindow.stop()
-    var closing = Object.keys(struck)
-    var waiting = [current].concat(queue)
+    var closing = []
+    var moving = []
+    var changes = new Map()
     // A task that left the snapshot meanwhile has nothing to move. One
     // whose typed date is still on its way waits for it (its move is built
     // from the date Todoist then has, so the typed time isn't lost).
-    var held = ({})
-    var moved = ({})
-    Object.keys(moves).forEach(function (id) {
-      var saving = waiting.some(function (job) {
-        return !!job && job.extra.update === id
-      })
-      if (saving)
-        held[id] = moves[id]
-      else
-        moved[id] = moves[id]
+    var held = false
+    operations.forEach(function (op, id) {
+      if (op.state === "struck") {
+        closing.push({
+          op: "close",
+          id: id
+        })
+        changes.set(id, {
+          state: "sending"
+        })
+      } else if (op.state === "move") {
+        if (store.savingTask(id))
+          held = true
+        else if (store.model.byId[id]) {
+          moving.push({
+            op: "due",
+            id: id,
+            date: Model.movedDate(store.model.byId[id], op.day)
+          })
+          changes.set(id, {
+            state: "moveSent",
+            day: op.day
+          })
+        } else
+          changes.set(id, null)
+      }
     })
-    var movedIds = Object.keys(moved).filter(function (id) {
-      return !!model.byId[id]
-    })
-    if (!closing.length && !Object.keys(moved).length) {
-      if (Object.keys(held).length)
-        undoWindow.restart()
-      return
-    }
-    var hiding = Object.assign({}, sending)
-    closing.forEach(function (id) {
-      hiding[id] = true
-    })
-    struck = ({})
-    sending = hiding
-    moves = held
-    if (Object.keys(held).length)
+    changeOperations(changes)
+    if (held)
       undoWindow.restart()
-    var sent = Object.assign({}, movesSent)
-    movedIds.forEach(function (id) {
-      sent[id] = moved[id]
-    })
-    movesSent = sent
-    var commands = closing.map(function (id) {
-      return {
-        op: "close",
-        id: id
-      }
-    }).concat(movedIds.map(function (id) {
-      return {
-        op: "due",
-        id: id,
-        date: Model.movedDate(model.byId[id], moved[id])
-      }
-    }))
+    var commands = closing.concat(moving)
     // At most 100 changes per helper call.
     for (let i = 0; i < commands.length; i += 100) {
       const batch = commands.slice(i, i + 100)
@@ -248,7 +297,7 @@ QtObject {
   // Whether a task can take a move now (not completed, sending, unknown,
   // or moving already; a repeating one is refused with a reason, in move).
   function canMove(id) {
-    return signedIn && !!model.byId[id] && !Model.has(struck, id) && !Model.has(sending, id) && !Model.has(unconfirmed, id) && !Model.has(movesSent, id)
+    return signedIn && !!model.byId[id] && canChange(id)
   }
   function move(id, day) {
     var task = model.byId[id]
@@ -259,44 +308,45 @@ QtObject {
       error = refusal
       return false
     }
-    var next = Object.assign({}, moves)
-    placeMove(next, task, day)
-    moves = next
+    var changes = new Map()
+    placeMove(changes, task, day)
+    changeOperations(changes)
     settleWindow()
     return true
   }
   // Several tasks to one day (Overdue's Move to today), published once: a
   // repeating task stays, and the error line says why.
   function moveAll(ids, day) {
-    var next = Object.assign({}, moves)
+    var changes = new Map()
     var refused = ""
     ids.forEach(function (id) {
       var task = model.byId[id]
-      if (!task || Model.has(struck, id) || Model.has(sending, id) || Model.has(unconfirmed, id) || Model.has(movesSent, id))
+      if (!task || !store.canChange(id))
         return
       var refusal = moveRefusal(id)
       if (refusal !== "")
         refused = refusal
       else
-        placeMove(next, task, day)
+        placeMove(changes, task, day)
     })
-    moves = next
+    changeOperations(changes)
     if (refused !== "")
       error = refused
     settleWindow()
   }
-  function placeMove(next, task, day) {
+  // Into `changes` (changeOperations): the move of `task` to `day`.
+  function placeMove(changes, task, day) {
     var id = task.id
     clearMoveError(id)
     // Back to where it was: nothing to send, unless a typed date is still on
     // its way (then Todoist's date will change, and this pick must follow).
-    var savingDate = [current].concat(queue).some(function (job) {
-      return !!job && job.extra.update === id
-    })
-    if (day === (task.due ? task.due.day : "") && !savingDate)
-      delete next[id]
+    if (day === (task.due ? task.due.day : "") && !savingTask(id))
+      changes.set(id, null)
     else
-      next[id] = day
+      changes.set(id, {
+        state: "move",
+        day: day
+      })
   }
   function settleWindow() {
     if (pending && !holdingUndo)
@@ -306,25 +356,33 @@ QtObject {
   }
   // While a menu of days is open the undo window waits, so a pick there
   // still changes a waiting move (it can't once the move is sent).
-  property bool holdingUndo: false
-  function holdUndo(on) {
-    holdingUndo = on
-    if (on)
+  property var undoHolders: []
+  readonly property bool holdingUndo: undoHolders.length > 0
+  function holdUndo(owner, on) {
+    if ((undoHolders.indexOf(owner) >= 0) === on)
+      return
+    if (on) {
+      undoHolders = undoHolders.concat([owner])
       undoWindow.stop()
-    else
-      settleWindow()
+    } else {
+      undoHolders = undoHolders.filter(function (item) {
+        return item !== owner
+      })
+      if (!holdingUndo)
+        settleWindow()
+    }
   }
   function clearMoveError(id) {
     if (!Model.has(moveErrors, id))
       return
-    var next = Object.assign({}, moveErrors)
+    var next = Object.assign(Model.dict(), moveErrors)
     delete next[id]
     moveErrors = next
   }
   function noteMoveErrors(ids, message) {
     if (message === "" || !ids.length)
       return
-    var next = Object.assign({}, moveErrors)
+    var next = Object.assign(Model.dict(), moveErrors)
     ids.forEach(function (id) {
       next[id] = message
     })
@@ -487,8 +545,13 @@ QtObject {
   // A token-set's end (the settings page clears the field on success).
   signal tokenSetFinished(bool ok)
   function add(text, dueDate, projectId) {
-    if (!signedIn)
+    if (!signedIn || accountId === "")
       return -1
+    if (projectId && !model.projects[projectId]) {
+      addErrorKind = "refused"
+      addError = FoamyI18n.t("This project is unavailable. Choose another view.")
+      return -1
+    }
     var request = ++addRequests
     enqueue("add", {
       text: text,
@@ -587,6 +650,12 @@ QtObject {
   readonly property int maxQueue: 20
   readonly property string queueFullText: FoamyI18n.t("Too many changes are waiting. Try again in a moment.")
   function enqueue(command, input, extra) {
+    // Capture the owner before the job waits behind a sync or a credential change.
+    const scoped = command === "apply" || command === "add" || command === "task"
+    if (scoped)
+      input = Object.assign({}, input, {
+        expected_account: accountId
+      })
     var job = {
       command: command,
       input: input === null ? "" : JSON.stringify(input) + "\n",
@@ -599,6 +668,10 @@ QtObject {
     }
     if (fixtures) {
       drop(job, "")
+      return false
+    }
+    if (scoped && accountId === "") {
+      drop(job, FoamyI18n.t("Refresh Todoist before changing tasks."))
       return false
     }
     if (command === "sync" && busy && !job.extra.soon)
@@ -748,11 +821,9 @@ QtObject {
       waiting.forEach(function (queued) {
         store.drop(queued, store.accountError)
       })
-      struck = ({})
-      sending = ({})
-      moves = ({})
-      movesSent = ({})
-      moveErrors = ({})
+      // What was sent may have happened: unconfirmed completions stay.
+      endOperations(["struck", "move", "sending", "moveSent"])
+      moveErrors = Model.dict()
       undoWindow.stop()
       if (job.command === "add")
         addFinished(job.extra.request, false, accountError, "refused")
@@ -770,6 +841,18 @@ QtObject {
     var wait = stale ? 0 : Model.retryDelayMs(reply)
     if (wait > 0)
       retryUntil = Math.max(retryUntil, Date.now() + wait)
+    // A poll or status can discover the switch before Undo expires. Discard the
+    // previous session before another job or editor can use a shared task ID.
+    const identifiesAccount = job.command === "sync" || (job.command === "status" && reply && reply.state === "signed_in")
+    if (!stale && reply && (reply.code === "ACCOUNT_CHANGED" || (ok && identifiesAccount && accountId !== "" && (!reply.user || reply.user.id !== accountId)))) {
+      accountErrorCode = "ACCOUNT_CHANGED"
+      accountError = FoamyI18n.t("The Todoist account changed. Retry to load the current account.")
+      account = "error"
+      clearSession()
+      user = null
+      drop(job, "")
+      return
+    }
     if (job.command === "status")
       return stale ? undefined : statusDone(reply, ok, code)
     if (job.command === "token-set" || job.command === "token-clear")
@@ -811,7 +894,7 @@ QtObject {
       else if (reply.results)
         job.extra.moving.forEach(function (id) {
           var result = reply.results[id]
-          if (result !== undefined && result !== "ok")
+          if (Model.has(reply.results, id) && result !== "ok")
             store.noteMoveErrors([id], result && typeof result.error === "string" ? store.helperText(result.error) : FoamyI18n.t("Todoist didn't accept the change."))
         })
     }
@@ -876,34 +959,23 @@ QtObject {
       sync()
   }
 
-  // Sent completions leave `sending`. With a reply, the snapshot says
+  // Sent completions stop sending. With a reply, the snapshot says
   // whether each is gone, and a rejected one is back with the error line
-  // (reportResults). Without one, they are unconfirmed until a snapshot.
+  // (reportResults). Without one, they are unconfirmed until a fresh
+  // snapshot.
   function closingDone(ids, ok, stale) {
-    release(ids)
-    if (ok || stale)
-      return
-    var next = Object.assign({}, unconfirmed)
-    ids.forEach(function (id) {
-      next[id] = true
+    settleOperations(ids, "sending", ok || stale ? null : {
+      state: "unconfirmed"
     })
-    unconfirmed = next
   }
   // Sent moves stop showing: the reply's snapshot has their new dates, or
   // the error line says why they didn't happen.
   function movingDone(ids) {
-    var next = Object.assign({}, movesSent)
-    ids.forEach(function (id) {
-      delete next[id]
-    })
-    movesSent = next
+    settleOperations(ids, "moveSent", null)
   }
+  // Completions that were never sent: the tasks are back in the list.
   function release(ids) {
-    var next = Object.assign({}, sending)
-    ids.forEach(function (id) {
-      delete next[id]
-    })
-    sending = next
+    settleOperations(ids, "sending", null)
   }
   function reportResults(results) {
     for (const id in results) {
@@ -925,10 +997,10 @@ QtObject {
     // it ends a wait Todoist asked for (a stale add reply may carry one).
     var fresh = Model.freshSnapshot(reply)
     if (fresh)
-      unconfirmed = ({})
+      endOperations(["unconfirmed"])
     // A fresh read says where every task is: an old move's reason goes.
     if (fresh)
-      moveErrors = ({})
+      moveErrors = Model.dict()
     var at = Date.parse(reply.synced_at)
     syncedAt = isNaN(at) ? Date.now() : at
     if (reply.user)
@@ -960,6 +1032,9 @@ QtObject {
   }
 
   function resetData() {
+    if (lastView === "project")
+      lastView = "today"
+    lastProject = ""
     addDraft = ""
     addError = ""
     addUnseen = false
@@ -969,12 +1044,9 @@ QtObject {
     errorCode = ""
     failures = 0
     retryUntil = 0
-    struck = ({})
-    sending = ({})
-    moves = ({})
-    movesSent = ({})
-    moveErrors = ({})
-    unconfirmed = ({})
+    operations = new Map()
+    undoHolders = []
+    moveErrors = Model.dict()
     undoWindow.stop()
     dropDescription()
   }
