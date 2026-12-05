@@ -81,6 +81,8 @@ ShellRoot {
   property int drawTarget: 0
   property var entry: ({})
   property int callsBefore: 0
+  // The apply calls made before the operations scene's snapshots.
+  property int applyCalls: 0
   // Wall-clock times (ms) of a key and of the description read it led to:
   // timers run on the real clock, so a later read never means a shorter wait.
   property real keyAt: 0
@@ -418,6 +420,11 @@ ShellRoot {
     if (origin.x !== x) off.push("x " + origin.x + ", not " + x);
     if (origin.y !== Math.round(popup.barThickness + popup.gap)) off.push("y " + origin.y + ", not under the bar");
     return off.join("; ");
+  }
+  function operationSnapshot() {
+    var states = Model.dict();
+    Plugin.TodoStore.operations.forEach(function(op, id) { states[id] = op; });
+    return JSON.stringify(states);
   }
   function snapshot(drop) {
     var reply = Fixtures.snapshot(shell.today);
@@ -1779,11 +1786,11 @@ ShellRoot {
         // Its completion on its way (hidden, no task to act on): Space is
         // the pointed row's.
         first = pointAtFirst();
-        store.sending = { far39: true };
+        store.operations = new Map([["far39", { state: "sending" }]]);
         ev.keyClick(Qt.Key_Space, Qt.NoModifier, -1);
         if (!check(store.struck[first] === true && Object.keys(store.struck).length === 1, "far39 on its way: Space completed the pointed row (" + JSON.stringify(store.struck) + ")")) return;
         ev.keyClick(Qt.Key_Space, Qt.NoModifier, -1);
-        store.sending = ({});
+        store.operations = new Map();
         if (!check(!store.pending, "undone")) return;
         // → has nowhere to go from a task row.
         first = pointAtFirst();
@@ -2510,7 +2517,12 @@ ShellRoot {
     case 118: return [function() { var v = one.popup.bodyItem; return v && v.editor.visible && v.editor.taskId === "t3" && store.description.state === "ready" && store.description.id === "t3"; }, 10000, "the marked-up task on its page"];
     case 119: return [function() { var v = one.popup.bodyItem; return one.size === "wide" && one.opened && v && v.active && v.size === "wide" && v.rows.length > 0; }, 40000, "Wide again, for the moves' edges"];
     case 120: return [function() { return !Model.has(store.movesSent, "t1") && shell.calls("sync").length > shell.callsBefore; }, 15000, "the failed move settled, a sync after it"];
-    case 121: return [function() { return store.account === "unavailable"; }, 15000, "the helper unavailable"];
+    case 121: return [function() { return !store.busy && store.loaded; }, 15000, "the held sync answered"];
+    case 122: return [function() { return shell.held("sync") && Object.keys(store.unconfirmed).length === 101 && !Model.has(store.movesSent, "t2"); }, 15000, "both apply calls failed, the sync after them held"];
+    case 123: return [function() { return !store.busy && store.snapshot.stale === true; }, 15000, "the stale snapshot"];
+    case 124: return [function() { return !store.busy && shell.calls("sync").length > shell.callsBefore; }, 15000, "the fresh snapshot"];
+    case 125: return [function() { return shell.held("sync"); }, 15000, "the sync that will find no helper, held"];
+    case 126: return [function() { return store.account === "unavailable"; }, 15000, "the helper unavailable"];
     }
     return null;
   }
@@ -2724,7 +2736,7 @@ ShellRoot {
       // One apply call with the close, after the undo window.
       var sent = shell.calls("apply")[0];
       var input = JSON.parse(sent.slice("apply ".length));
-      if (!check(JSON.stringify(input) === JSON.stringify({ commands: [{ op: "close", id: "t1" }] }), "the apply call closes t1 (" + sent + ")")) return;
+      if (!check(JSON.stringify(input) === JSON.stringify({ commands: [{ op: "close", id: "t1" }], expected_account: "1" }), "the apply call closes t1 (" + sent + ")")) return;
       if (!check(!view.rows.some(function(row) { return row.id === "t1"; }) && store.counts.today === 5, "t1 left the list and the count")) return;
       if (!check(view.cursor.index === view.firstRowStop && shell.highlighted(view)[0].entry.id === "t2", "the cursor moved to the next row")) return;
       // t: a recurring task stays, and the error line says why; another
@@ -2743,7 +2755,7 @@ ShellRoot {
     case 10:
       var moves = shell.calls("apply");
       var due = JSON.parse(moves[1].slice("apply ".length));
-      if (!check(moves.length === 2 && JSON.stringify(due) === JSON.stringify({ commands: [{ op: "due", id: "t2", date: Model.addDays(shell.today, 1) }] }), "t moved only t2, to tomorrow (" + JSON.stringify(moves) + ")")) return;
+      if (!check(moves.length === 2 && JSON.stringify(due) === JSON.stringify({ commands: [{ op: "due", id: "t2", date: Model.addDays(shell.today, 1) }], expected_account: "1" }), "t moved only t2, to tomorrow (" + JSON.stringify(moves) + ")")) return;
       // Alt+2 from the list and from the field: Today.
       view.setView("inbox");
       view.cursor.emitTextKey(view, "2", Qt.AltModifier);
@@ -3138,6 +3150,7 @@ ShellRoot {
       if (!check(shell.calls("sync").length === shell.callsBefore + 1, "a sync followed the failed completion")) return;
       // Rate limited: an add records Todoist's retry time.
       shell.put("reply-add.json", JSON.stringify({ ok: false, code: "RATE_LIMITED", error: "Todoist is limiting requests. Try again in %1 seconds.\u001f60", retry_after: 60 }));
+      view.openAdd();
       view.field.text = "Rate me";
       view.submit(true);
       break;
@@ -3186,7 +3199,7 @@ ShellRoot {
       var capped = shell.settled.filter(function(s) { return !s.ok && s.message === shell.capText; });
       var dropped = shell.settled.filter(function(s) { return !s.ok && s.message === ""; });
       if (!check(capped.length === 26 - shell.queuedAdds && dropped.length === shell.queuedAdds && shell.settled.length === 26, "every add settled: " + (26 - shell.queuedAdds) + " over the cap, " + shell.queuedAdds + " dropped at sign-out (" + capped.length + ", " + dropped.length + ", " + shell.settled.length + ")")) return;
-      if (!check(shell.calls("add").length === shell.callsBefore && view.field.text === "Queued", "none ran; the field kept its text")) return;
+      if (!check(shell.calls("add").length === shell.callsBefore && !view.fieldOpen && view.field.text === "" && store.addDraft === "", "none ran; signing out cleared the queued draft")) return;
       // The token form keeps a refused token for fixing; nothing keeps it in memory.
       view.settingsRequested();
       var page = view.settingsPage;
@@ -3227,6 +3240,7 @@ ShellRoot {
     case 27:
       if (!check(view.settingsPage.tokenField.secretText === "" && view.settingsPage.tokenField.text === "" && store.helperInput === "", "a stored token leaves the field and memory")) return;
       view.settingsClosed();
+      view.openAdd();
       view.field.text = "After sign-in";
       view.submit(true);
       if (!check(view.addBusy, "an add runs again")) return;
@@ -3407,7 +3421,7 @@ ShellRoot {
       break;
     case 40:
       var closeSent = JSON.parse(shell.calls("apply")[shell.callsBefore].slice("apply ".length));
-      if (!check(JSON.stringify(closeSent) === JSON.stringify({ commands: [{ op: "close", id: shell.ringTask }] }), "the close sent on closing (" + JSON.stringify(closeSent) + ")")) return;
+      if (!check(JSON.stringify(closeSent) === JSON.stringify({ commands: [{ op: "close", id: shell.ringTask }], expected_account: "1" }), "the close sent on closing (" + JSON.stringify(closeSent) + ")")) return;
       // Small: ← and → on a row do nothing.
       view.goTo(view.firstRowStop);
       view.moveRequested(1, 0);
@@ -3932,7 +3946,7 @@ ShellRoot {
     case 71:
       var editor1 = view.editor;
       var sent1 = JSON.parse(shell.calls("apply").pop().slice("apply ".length));
-      if (!check(JSON.stringify(sent1) === JSON.stringify({ commands: [{ op: "update", id: "t4", content: "Review the **PR**" }] }), "only the text was sent (" + JSON.stringify(sent1) + ")")) return;
+      if (!check(JSON.stringify(sent1) === JSON.stringify({ commands: [{ op: "update", id: "t4", content: "Review the **PR**" }], expected_account: "1" }), "only the text was sent (" + JSON.stringify(sent1) + ")")) return;
       if (!check(editor1.contentField.text === "Review the **PR**" && store.model.byId.t4.content === "Review the **PR**" && shell.find(editor1, "editTitleText").text === "Review the PR" && editor1.errorOf("content") === "" && !editor1.saving, "saved: the field shows Todoist's value")) return;
       // The band's empty space, between the place and Open in Todoist: a
       // click there takes the keys from a field and leaves them in the page
@@ -3994,7 +4008,7 @@ ShellRoot {
     case 72:
       var editor2 = view.editor;
       var sent2 = JSON.parse(shell.calls("apply").pop().slice("apply ".length));
-      if (!check(JSON.stringify(sent2) === JSON.stringify({ commands: [{ op: "update", id: "t4", due_string: "next monday" }] }), "Tab out of the date saved it alone (" + JSON.stringify(sent2) + ")")) return;
+      if (!check(JSON.stringify(sent2) === JSON.stringify({ commands: [{ op: "update", id: "t4", due_string: "next monday" }], expected_account: "1" }), "Tab out of the date saved it alone (" + JSON.stringify(sent2) + ")")) return;
       var dueBlock = shell.find(editor2, "section-due");
       if (!check(shell.find(dueBlock, "fieldErrorText").text === "Todoist answered HTTP 500." && shell.find(dueBlock, "fieldRetry").visible && editor2.dueField.text === "next monday", "refused: why, Retry, the text kept")) return;
       if (!check(!editor2.dueField.visible && shell.valueText(editor2, "dueRow") === "next monday", "the field closed; the row shows the kept text (" + shell.valueText(editor2, "dueRow") + ")")) return;
@@ -4053,7 +4067,7 @@ ShellRoot {
     case 74:
       var editor4 = view.editor;
       var sent4 = JSON.parse(shell.calls("apply").pop().slice("apply ".length));
-      if (!check(JSON.stringify(sent4) === JSON.stringify({ commands: [{ op: "update", id: "t4", priority: 4 }] }) && shell.valueText(editor4, "editPriority") === "P1" && !editor4.menu.opened, "P1 sent alone (" + JSON.stringify(sent4) + ")")) return;
+      if (!check(JSON.stringify(sent4) === JSON.stringify({ commands: [{ op: "update", id: "t4", priority: 4 }], expected_account: "1" }) && shell.valueText(editor4, "editPriority") === "P1" && !editor4.menu.opened, "P1 sent alone (" + JSON.stringify(sent4) + ")")) return;
       // + at the Labels caption: the personal labels the task doesn't have; one picked sends the whole list.
       shell.put("reply-apply.json", JSON.stringify(Object.assign(shell.snapshotWith({ t4: { content: "Review the **PR**", priority: 4, labels: ["code", "calls"] } }), { results: { t4: "ok" } })));
       var plusLabel = shell.find(editor4, "addLabel");
@@ -4080,7 +4094,7 @@ ShellRoot {
       wait.waitFor(function() { return shell.calls("apply").length === shell.callsBefore + 5 && !store.busy && !editor4.saving; }, 15000, function(ok) {
         if (!check(ok, "the labels were saved")) return;
         var sentLabels = JSON.parse(shell.calls("apply").pop().slice("apply ".length));
-        if (!check(JSON.stringify(sentLabels) === JSON.stringify({ commands: [{ op: "update", id: "t4", labels: ["code", "calls"] }] }) && shell.find(editor4, "label-calls") !== null, "the whole list was sent (" + JSON.stringify(sentLabels) + ")")) return;
+        if (!check(JSON.stringify(sentLabels) === JSON.stringify({ commands: [{ op: "update", id: "t4", labels: ["code", "calls"] }], expected_account: "1" }) && shell.find(editor4, "label-calls") !== null, "the whole list was sent (" + JSON.stringify(sentLabels) + ")")) return;
         shell.racingSaves(view, function() {
         shell.baselineSaves(view, function() {
           // Typed, then Back (no Enter): saved as the page closes.
@@ -4202,7 +4216,7 @@ ShellRoot {
         shell.find(priorityBlock, "fieldRetry").clicked();
         wait.waitFor(function() { return shell.calls("apply").length === shell.callsBefore + 2 && !store.busy && !view.editor.saving; }, 15000, function(ok2) {
           var again = JSON.parse(shell.calls("apply").pop().slice("apply ".length));
-          if (!check(ok2 && JSON.stringify(again) === JSON.stringify({ commands: [{ op: "update", id: "t7", priority: 3 }] }) && !shell.find(priorityBlock, "fieldError").visible && shell.valueText(view.editor, "editPriority") === "P2", "Retry sent the pick again (" + JSON.stringify(again) + ")")) return;
+          if (!check(ok2 && JSON.stringify(again) === JSON.stringify({ commands: [{ op: "update", id: "t7", priority: 3 }], expected_account: "1" }) && !shell.find(priorityBlock, "fieldError").visible && shell.valueText(view.editor, "editPriority") === "P2", "Retry sent the pick again (" + JSON.stringify(again) + ")")) return;
           // The task goes from the snapshot: the page says so, Back stays.
           store.snapshot = shell.snapshot(["t7"]);
           var gone = shell.find(view.editor, "editorEmpty");
@@ -4547,10 +4561,10 @@ ShellRoot {
       if (!check(shownPart("t1", "cardLateMark") && Qt.colorEqual(cardPart("t1", "cardDate").color, red) && !Qt.colorEqual(cardPart("t1", "cardProject").color, red) && !shownPart("t3", "cardLateMark") && !Qt.colorEqual(cardPart("t3", "cardTime").color, red), "overdue: only the date red, with the warning mark (" + JSON.stringify([String(cardPart("t1", "cardDate").color), String(cardPart("t1", "cardProject").color)]) + ")")) return;
       // An unconfirmed completion: as the list's row, not dimmed: the
       // title in the secondary tone, a plain ring, the refresh mark.
-      store.unconfirmed = { t5: true };
+      store.operations = new Map([["t5", { state: "unconfirmed" }]]);
       var unconfirmedRing = cardPart("t5", "weekRingMark");
       if (!check(shownPart("t5", "cardChecking") && shell.sameColor(cardPart("t5", "cardText").color, Kit.FoamyPalette.secondaryText) && unconfirmedRing.border.width === 1 && unconfirmedRing.color.a === 0 && shell.find(big2.week, "card-t5").children.every(function(child) { return child.opacity === 1; }) && shell.find(shell.find(big2.week, "card-t5"), "cardText").opacity === 1, "an unconfirmed card reads as the row: plain ring, secondary title, refresh mark (" + JSON.stringify([shownPart("t5", "cardChecking"), String(cardPart("t5", "cardText").color), unconfirmedRing.border.width, unconfirmedRing.color.a, shell.find(big2.week, "card-t5").children.map(function(child) { return child.opacity; })]) + ")")) return;
-      store.unconfirmed = {};
+      store.operations = new Map();
       // While the board has the keys, the footer names them.
       var weekHints = shell.find(big2, "keyHints");
       if (!check(weekHints.visible && JSON.stringify(shell.footerHints(big2)) === JSON.stringify(["t Tomorrow", "Ctrl ← → Move a day", "Space Complete", "↵ Details"]), "the Week footer names its keys (" + JSON.stringify(shell.footerHints(big2)) + ")")) return;
@@ -4572,7 +4586,7 @@ ShellRoot {
       var statusStart = footerStatus.mapToItem(big3, 0, 0).x + footerStatus.width - footerStatus.contentWidth;
       if (!check(fitHints.visible && footerStatus.visible && !footerStatus.truncated && hintsEnd + Kit.FoamyStyle.gap <= statusStart, "the Week hints fit beside the status (" + JSON.stringify([hintsEnd, statusStart, footerStatus.text]) + ")")) return;
       var sent5 = JSON.parse(shell.calls("apply").pop().slice("apply ".length));
-      if (!check(JSON.stringify(sent5) === JSON.stringify({ commands: [{ op: "due", id: "t2", date: shell.today }] }), "Ctrl+→ moved t2 to today (" + JSON.stringify(sent5) + ")")) return;
+      if (!check(JSON.stringify(sent5) === JSON.stringify({ commands: [{ op: "due", id: "t2", date: shell.today }], expected_account: "1" }), "Ctrl+→ moved t2 to today (" + JSON.stringify(sent5) + ")")) return;
       if (!check(big3.weekColumn === 1 && big3.cursorRow().id === "t2", "the cursor followed it to Today")) return;
       // Ctrl+←: never before today.
       ev.keyClick(Qt.Key_Left, Qt.ControlModifier, -1);
@@ -4659,7 +4673,7 @@ ShellRoot {
       shell.weekPaneKeys(big4, function() {
         // A task moved to Monday the 23rd: its card stands there (the undo
         // window held, so the move isn't sent meanwhile).
-        store.holdUndo(true);
+        store.holdUndo(shell, true);
         store.move("t11", "2026-11-23");
         shell.put("reply-add.json", JSON.stringify(Object.assign(shell.snapshot(), { added: "t1" })));
         var tomorrow = Model.addDays(shell.today, 1);
@@ -4717,7 +4731,7 @@ ShellRoot {
           store.undo(moving);
           if (!check(!big4.fieldOpen && !big4.weekPaneOpen && !Model.has(store.moves, moving), "the field and the pane closed, the move undone")) return;
           store.undo("t11");
-          store.holdUndo(false);
+          store.holdUndo(shell, false);
           ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1);
           check(!one.opened, "Esc: the popup closes");
         });
@@ -5248,10 +5262,134 @@ ShellRoot {
       var dueLine = shell.find(shell.find(failedView.editor, "section-due"), "fieldErrorText");
       if (!check(dueLine.visible && dueLine.text === store.error && !shell.find(shell.find(failedView.editor, "section-due"), "fieldRetry").visible, "the editor's Date says why the move failed (" + dueLine.text + ")")) return;
       failedView.clearSelection();
+      // The editor menu on one monitor and the row menu on the other share
+      // the same pending move. Closing or unloading either leaves the other usable.
+      two.open();
+      var other = two.popup.ensureBody();
+      other.openTask("t4", false);
+      other.editor.openDateMenu(false);
+      store.move("t2", Model.addDays(shell.today, 1));
+      failedView.openDateMenu("t2", failedView.band, false);
+      if (!check(other.editor.menu.opened && failedView.dateMenuItem.opened, "menus open on both panels")) return;
+      failedView.dateMenuItem.close();
+      if (!check(!store.undoWindow.running && store.pending, "closing the row menu preserves the other panel's editor hold")) return;
+      failedView.openDateMenu("t2", failedView.band, false);
+      twoLoader.active = false;
+      shell.afterFrame(failedView, function() {
+        if (!check(!shell.two && failedView.dateMenuItem.opened && !store.undoWindow.running && store.pending, "unloading the editor panel preserves the row menu's hold")) return;
+        failedView.dateMenuItem.activate(0);
+        if (!check(store.moves.t2 === shell.today && store.undoWindow.running, "the last menu changes the move and resumes Undo")) return;
+        store.undo("t2");
+        twoLoader.active = Qt.binding(function() { return shell.panelsAlive; });
+        shell.put("reply-sync.json", JSON.stringify(shell.snapshot()));
+        shell.release("sync");
+      });
+      break;
+    case 121:
+      // One operation per task (TodoStore.operations): what each command
+      // does to a task that has one already, then a sent batch.
+      var tomorrowOp = Model.addDays(shell.today, 1);
+      store.error = "";
+      if (!check(store.operations.size === 0 && !store.undoWindow.running, "nothing under way (" + shell.operationSnapshot() + ")")) return;
+      var idSnapshot = shell.snapshot();
+      idSnapshot.tasks.push(Fixtures.task("__proto__", "Prototype task", "home", { due: Fixtures.due(shell.today) }));
+      for (var n = 1; n <= 99; n++) idSnapshot.tasks.push(Fixtures.task(String(n), "Backlog " + n, "home", {}));
+      idSnapshot.tasks.push(Fixtures.task("109", "First completion", "home", {}));
+      store.snapshot = idSnapshot;
+      view.completeTask("__proto__");
+      var protoRow = view.rows.find(function(row) { return row.id === "__proto__"; });
+      if (!check(protoRow && protoRow.struck === true, "completing __proto__ strikes its own visible row")) return;
+      view.completeTask("__proto__");
+      // A completion takes the place of a move, after any earlier completion.
+      store.move("t6", tomorrowOp);
+      view.completeTask("109");
+      store.complete("t6");
+      if (!check(store.struck.t6 === true && !Model.has(store.moves, "t6") && !Model.has(store.shownMoves, "t6"), "a moved task completed: struck, its move gone (" + shell.operationSnapshot() + ")")) return;
+      // Completed, then moved: refused, alone or among others.
+      if (!check(!store.canMove("t6") && store.move("t6", tomorrowOp) === false && store.struck.t6 === true && !Model.has(store.moves, "t6"), "a completed task can't be moved")) return;
+      store.moveAll(["t6", "t2"], tomorrowOp);
+      if (!check(JSON.stringify(store.moves) === JSON.stringify({ t2: tomorrowOp }) && store.struck.t6 === true, "Move all skips the completed task (" + shell.operationSnapshot() + ")")) return;
+      // Each Undo ends its own task's operation only.
+      store.undo("t2");
+      if (!check(!Model.has(store.moves, "t2") && store.struck.t6 === true && store.pending, "Undo of the move left the completion (" + shell.operationSnapshot() + ")")) return;
+      var rebuilds = 0;
+      var countRebuild = function() { rebuilds++; };
+      view.rowsChanged.connect(countRebuild);
+      store.moveAll(["t2", "__proto__"], tomorrowOp);
+      view.rowsChanged.disconnect(countRebuild);
+      if (!check(rebuilds === 1, "a bulk move publishes the updated list once (" + rebuilds + ")")) return;
+      // Numeric IDs run in reverse numeric order across the 100-command boundary.
+      for (var xi = 99; xi > 0; xi--) view.completeTask(String(xi));
+      shell.callsBefore = shell.calls("apply").length;
+      shell.hold("apply");
+      store.flushCompletions();
+      if (!check(Object.keys(store.sending).length === 101 && store.sending.t6 === true && Object.keys(store.movesSent).length === 2 && store.movesSent.t2 === tomorrowOp && store.movesSent["__proto__"] === tomorrowOp && store.struckCount === 0 && Object.keys(store.moves).length === 0 && !store.pending && !store.undoWindow.running, "sent: 101 completions and two moves (" + JSON.stringify([Object.keys(store.sending).length, store.movesSent, store.struck, store.moves]) + ")")) return;
+      // Sent: no command changes a task until its reply, not even the
+      // editor's typed date (undoMove) or a second Space.
+      var sentOps = shell.operationSnapshot();
+      var jobsBefore = store.queue.length + (store.current ? 1 : 0);
+      store.complete("t6");
+      store.toggleComplete("t6");
+      store.undo("t6");
+      store.undoMove("t2");
+      store.undo("t2");
+      store.toggleComplete("t2");
+      store.moveAll(["t2", "t6"], shell.today);
+      var movedSent = store.move("t2", shell.today) || store.move("t6", shell.today);
+      if (!check(!movedSent && shell.operationSnapshot() === sentOps && store.queue.length + (store.current ? 1 : 0) === jobsBefore && !store.undoWindow.running, "a sent task takes no command (" + shell.operationSnapshot() + ")")) return;
+      // Both calls fail as a whole (no reply): the completions may have
+      // happened, the move did not. The sync after them is held.
+      shell.put("exit-apply", "1");
+      shell.hold("sync");
+      shell.release("apply");
+      break;
+    case 122:
+      var applied = shell.calls("apply").slice(shell.callsBefore).map(function(line) { return JSON.parse(line.slice("apply ".length)).commands; });
+      var tomorrowSent = Model.addDays(shell.today, 1);
+      if (!check(applied.length === 2 && applied[0].length === 100 && applied[0].every(function(c) { return c.op === "close"; }) && applied[0][0].id === "109" && applied[0][1].id === "t6" && applied[0].slice(2).every(function(c, i) { return c.id === String(99 - i); }) && JSON.stringify(applied[1]) === JSON.stringify([{ op: "close", id: "1" }, { op: "due", id: "t2", date: tomorrowSent }, { op: "due", id: "__proto__", date: tomorrowSent }]), "two calls: the completions in the order they were made, then the moves (" + JSON.stringify(applied.map(function(a) { return [a.length, a[0].id, a.length > 1 ? a[1].id : ""]; })) + ")")) return;
+      if (!check(Object.keys(store.unconfirmed).length === 101 && store.unconfirmed.t6 === true && store.operations.size === 101 && !store.operations.has("t2") && store.moveErrors.t2 === "The Todoist helper failed." && store.moveErrors["__proto__"] === store.moveErrors.t2, "the completions unconfirmed, the move back with its reason (" + JSON.stringify([store.operations.size, store.operations.get("t2"), store.moveErrors]) + ")")) return;
+      // Unconfirmed: nothing completes or moves it again, nothing is sent.
+      var unconfirmedOps = shell.operationSnapshot();
+      store.complete("t6");
+      store.toggleComplete("t6");
+      store.moveAll(["t6"], tomorrowSent);
+      if (!check(store.move("t6", tomorrowSent) === false && shell.operationSnapshot() === unconfirmedOps && store.queue.length === 0, "an unconfirmed task takes no command")) return;
+      // The failed move's task is free again: a new move waits in its undo
+      // window (held there while this scene looks at the snapshots).
+      store.holdUndo(shell, true);
+      if (!check(store.move("t2", tomorrowSent) && store.moves.t2 === tomorrowSent && !Model.has(store.moveErrors, "t2"), "the failed move's task moves again")) return;
+      // Todoist can't be read: the helper answers from its cache (stale).
+      shell.put("exit-apply", "");
+      shell.applyCalls = shell.calls("apply").length;
+      shell.put("reply-sync.json", JSON.stringify(Object.assign(shell.snapshot(), { stale: true })));
+      shell.release("sync");
+      break;
+    case 123:
+      // A stale snapshot confirms nothing: still unconfirmed, nothing sent again.
+      if (!check(Object.keys(store.unconfirmed).length === 101 && store.unconfirmed.t6 === true && store.moves.t2 === Model.addDays(shell.today, 1) && shell.calls("apply").length === shell.applyCalls, "a stale snapshot: still unconfirmed, the waiting move kept, nothing resent (" + JSON.stringify([Object.keys(store.unconfirmed).length, store.moves]) + ")")) return;
+      // A fresh one says what happened: t6 was completed.
+      shell.callsBefore = shell.calls("sync").length;
+      shell.put("reply-sync.json", JSON.stringify(shell.snapshot(["t6"])));
+      store.sync();
+      break;
+    case 124:
+      if (!check(shell.operationSnapshot() === JSON.stringify({ t2: { state: "move", day: Model.addDays(shell.today, 1) } }) && !store.model.byId.t6 && store.canMove("t2") && shell.calls("apply").length === shell.applyCalls, "a fresh snapshot ends the unconfirmed completions only (" + shell.operationSnapshot() + ")")) return;
+      store.undo("t2");
+      store.holdUndo(shell, false);
+      if (!check(store.operations.size === 0 && !store.undoWindow.running, "nothing under way")) return;
+      store.snapshot = shell.snapshot();
+      // The next sync is the one that finds no helper (below).
+      shell.hold("sync");
+      store.sync();
+      break;
+    case 125:
       // No helper for this CPU: says so, no retry loop; an add waiting
-      // behind the sync ends as failed. The held sync is the one that
-      // finds no helper: its exit status is in place before it is let go
-      // (a helper let go first could answer before the status lands).
+      // behind the sync ends as failed, and of the tasks' operations only
+      // the unconfirmed completions stay (Todoist may have done them). The
+      // held sync is the one that finds no helper: its exit status is in
+      // place before it is let go (a helper let go first could answer
+      // before the status lands).
+      store.operations = new Map([["t2", { state: "struck" }], ["t4", { state: "moveSent", day: shell.today }], ["t6", { state: "unconfirmed" }]]);
       shell.put("exit-sync", "127");
       shell.release("sync");
       store.error = "";
@@ -5260,8 +5398,9 @@ ShellRoot {
       store.sync();
       shell.lateAdd = store.add("Waiting", "", "");
       break;
-    case 121:
+    case 126:
       if (!check(store.accountError === "This plugin's helper isn't available for this CPU.", "unavailable: the message (" + store.accountError + ")")) return;
+      if (!check(shell.operationSnapshot() === JSON.stringify({ t6: { state: "unconfirmed" } }), "unavailable: only the unconfirmed completion stays (" + shell.operationSnapshot() + ")")) return;
       var before = shell.calls().length;
       store.sync();
       store.check();

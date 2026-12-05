@@ -70,7 +70,10 @@ FocusScope {
   // was sent, "unconfirmed" when that send failed as a whole (Todoist may
   // have done it: TodoStore.unconfirmed), else "". The task stays in the
   // snapshot until the reply, so the editor shows each one.
-  readonly property string completion: taskId === "" ? "" : Model.has(store.struck, taskId) ? "struck" : Model.has(store.sending, taskId) ? "sending" : Model.has(store.unconfirmed, taskId) ? "unconfirmed" : ""
+  readonly property string completion: {
+    var state = store.operationState(taskId)
+    return state === "move" || state === "moveSent" ? "" : state
+  }
   readonly property bool struck: completion === "struck"
   // The ring and the title show it completed.
   readonly property bool completedLook: struck || completion === "sending"
@@ -133,7 +136,7 @@ FocusScope {
   // The task the fields belong to (shownId): while the editor changes task,
   // the fields still hold the old one's text, and its edits go to it.
   function current() {
-    return shownId !== "" && store.model.byId[shownId] ? store.model.byId[shownId] : null
+    return shownGeneration === store.generation && shownId !== "" && store.model.byId[shownId] ? store.model.byId[shownId] : null
   }
   function descNow() {
     return store.description.id === shownId && shownId !== "" ? store.description : null
@@ -373,11 +376,14 @@ FocusScope {
   // go back to the list (the pane), then the fields start over, the old
   // saves in flight report to the error line from now on, and the new
   // task's description is read (in the pane once the selection rests).
+  // Closing on an account switch can blur a dirty field while the previous
+  // model is still visible. Only the session that opened it can save it.
+  property int shownGeneration: -1
   property string shownId: ""
   onTaskIdChanged: show()
   Component.onCompleted: show()
   Component.onDestruction: {
-    store.holdUndo(false)
+    store.holdUndo(editor, false)
     store.releaseSaves(Object.keys(pending).map(Number))
     if (shownId !== "")
       store.dropDescription()
@@ -393,6 +399,7 @@ FocusScope {
     pending = ({})
     savedNoticeTimer.stop()
     backByKeys = false
+    shownGeneration = store.generation
     shownId = taskId
     picker.close()
     opened = ""
@@ -1385,9 +1392,9 @@ FocusScope {
   FoamyMenu {
     id: picker
     // A pending move waits while a menu is open (the Date menu changes it).
-    onAboutToOpen: editor.store.holdUndo(true)
+    onAboutToOpen: editor.store.holdUndo(editor, true)
     onClosed: {
-      editor.store.holdUndo(false)
+      editor.store.holdUndo(editor, false)
       picker.items = []
       editor.menuItems.forEach(function (item) {
         item.destroy()

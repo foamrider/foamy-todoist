@@ -300,7 +300,11 @@ fn token_set_verifies_stores_and_never_leaks() {
         Some(r#"["user"]"#)
     );
     // Stored on stdin, never in argv; the cache holds no token.
-    assert_eq!(fs::read_to_string(home.bin().join("item")).unwrap(), TOKEN);
+    assert!(
+        fs::read_to_string(home.bin().join("item"))
+            .unwrap()
+            .contains(TOKEN)
+    );
     let log = fs::read_to_string(home.bin().join("log")).unwrap();
     assert!(!log.contains(TOKEN), "{log}");
     let cache = fs::read_to_string(home.cache()).unwrap();
@@ -426,7 +430,7 @@ fn an_invalid_sync_token_falls_back_to_one_full_sync() {
     // sends the same commands, UUIDs included, so Todoist runs it once.
     let (reply, _) = home.run(
         "apply",
-        r#"{"commands":[{"op":"close","id":"T1"}]}"#,
+        r#"{"expected_account":"1","commands":[{"op":"close","id":"T1"}]}"#,
         &server.base,
     );
     assert_eq!(ids(&reply), ["T7"], "{reply}");
@@ -540,7 +544,7 @@ fn apply_sends_one_request_and_reports_each_change() {
         *log.lock().unwrap() = Some(request);
         respond(stream, &ok(body));
     });
-    let input = json!({"commands": [
+    let input = json!({"expected_account":"1","commands": [
         {"op": "close", "id": "T1"},
         {"op": "due", "id": "T9", "date": "2026-11-17T14:00:00"}
     ]});
@@ -568,7 +572,7 @@ fn apply_sends_one_request_and_reports_each_change() {
     // Invalid changes never reach Todoist.
     let (reply, _) = home.run(
         "apply",
-        r#"{"commands":[{"op":"close","id":"a/b"}]}"#,
+        r#"{"expected_account":"1","commands":[{"op":"close","id":"a/b"}]}"#,
         &closed(),
     );
     assert_eq!(reply["code"], "INVALID_ARGUMENT");
@@ -623,7 +627,7 @@ fn a_moved_fixed_zone_task_keeps_its_zone() {
     cached[3]["due"]["timezone"] = json!("Asia/Tokyo\nX");
     fs::write(home.cache(), cache.to_string()).unwrap();
     let (base, thread) = apply_server(|_| json!("ok"), json!([]));
-    let input = json!({"commands": [
+    let input = json!({"expected_account":"1","commands": [
         {"op": "due", "id": "T1", "date": "2026-11-17T03:00:00Z"},
         {"op": "due", "id": "T2", "date": "2026-11-17T03:00:00Z"},
         {"op": "due", "id": "T3", "date": "2026-11-17T12:00:00"},
@@ -676,6 +680,19 @@ fn add_server(created: Value, sync: Value) -> (String, JoinHandle<Vec<Seen>>) {
 }
 
 #[test]
+fn a_project_absent_from_the_current_cache_refuses_creation() {
+    let home = synced("add-removed-project");
+    let server = Server::start(vec![ok(task("T5", "Note")), ok(full_sync())], TOKEN);
+    let request = json!({"expected_account": "1", "text": "Note", "project_id": "removed"});
+    let (reply, _) = home.run("add", &request.to_string(), &server.base);
+    assert_eq!(reply["code"], "INVALID_ARGUMENT");
+    assert!(
+        server.seen().is_empty(),
+        "created a task for an absent project"
+    );
+}
+
+#[test]
 fn add_follows_up_with_the_views_date_and_project() {
     let home = Home::signed_in("add");
     let server = Server::start(vec![ok(full_sync())], TOKEN);
@@ -686,7 +703,7 @@ fn add_follows_up_with_the_views_date_and_project() {
     moved["project_id"] = json!("P2");
     moved["due"] = json!({"date": "2026-11-17", "is_recurring": false, "string": "17 Nov"});
     let (base, thread) = add_server(created, json!({"sync_token": "S2", "items": [moved]}));
-    let input = json!({"text": "Call Bob", "due_date": "2026-11-17", "project_id": "P2"});
+    let input = json!({"expected_account":"1","text": "Call Bob", "due_date": "2026-11-17", "project_id": "P2"});
     let (reply, _) = home.run("add", &input.to_string(), &base);
     let seen = thread.join().unwrap();
     assert_eq!(reply["added"], "T5", "{reply}");
@@ -721,7 +738,7 @@ fn add_follows_up_with_the_views_date_and_project() {
         parsed.clone(),
         json!({"sync_token": "S3", "items": [parsed]}),
     );
-    let input = json!({"text": "Dentist fri #Work", "due_date": "2026-11-17", "project_id": "P1"});
+    let input = json!({"expected_account":"1","text": "Dentist fri #Work", "due_date": "2026-11-17", "project_id": "P1"});
     let (reply, _) = home.run("add", &input.to_string(), &base);
     let seen = thread.join().unwrap();
     assert_eq!(reply["added"], "T6");
@@ -740,7 +757,7 @@ fn an_add_whose_follow_up_fails_is_still_added() {
     let server = Server::start(vec![ok(task("T5", "Call Bob")), status(503, "")], TOKEN);
     let (reply, _) = home.run(
         "add",
-        r#"{"text":"Call Bob","due_date":"2026-11-17"}"#,
+        r#"{"expected_account":"1","text":"Call Bob","due_date":"2026-11-17"}"#,
         &server.base,
     );
     assert_eq!(reply["ok"], true, "{reply}");
@@ -758,16 +775,26 @@ fn an_add_whose_follow_up_fails_is_still_added() {
         headers: "Retry-After: 30\r\n".into(),
         body: "{}".into(),
     };
+    fs::remove_file(home.cache()).unwrap();
     let server = Server::start(vec![ok(task("T7", "Milk")), limited], TOKEN);
-    let (reply, _) = home.run("add", r#"{"text":"Milk"}"#, &server.base);
+    let (reply, _) = home.run(
+        "add",
+        r#"{"expected_account":"1","text":"Milk"}"#,
+        &server.base,
+    );
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["added"], "T7");
+    assert_eq!(reply["user"]["id"], "1", "cacheless add lost its owner");
     assert_eq!(reply["stale"], true);
     assert_eq!(reply["warning_code"], "RATE_LIMITED");
     assert_eq!(reply["retry_after"], 30);
     // A refused Quick Add is an error and adds nothing.
     let server = Server::start(vec![status(400, r#"{"error":"bad"}"#)], TOKEN);
-    let (reply, _) = home.run("add", r#"{"text":"x"}"#, &server.base);
+    let (reply, _) = home.run(
+        "add",
+        r#"{"expected_account":"1","text":"x"}"#,
+        &server.base,
+    );
     assert_eq!(reply["code"], "HTTP");
 }
 
@@ -799,10 +826,9 @@ fn signed_out_and_locked_keyrings() {
     assert!(!home.cache().exists(), "the cache stayed");
     fs::remove_file(home.bin().join("locked")).unwrap();
     let (reply, _) = home.run("status", "", &closed());
-    assert_eq!(
-        reply,
-        json!({"ok": true, "state": "signed_in", "user": null})
-    );
+    assert_eq!(reply["state"], "signed_in");
+    assert_eq!(reply["user"]["id"], "1");
+    assert_eq!(reply["user"]["full_name"], "");
     let server = Server::start(vec![ok(full_sync())], TOKEN);
     home.run("sync", "", &server.base);
     assert!(home.cache().exists(), "the sync wrote no cache");
@@ -822,9 +848,12 @@ fn a_stored_value_that_is_not_a_token_is_refused_by_every_command() {
         for (command, input) in [
             ("status", ""),
             ("sync", ""),
-            ("apply", r#"{"commands":[{"op":"close","id":"T1"}]}"#),
-            ("add", r#"{"text":"Milk"}"#),
-            ("task", r#"{"id":"T1"}"#),
+            (
+                "apply",
+                r#"{"expected_account":"1","commands":[{"op":"close","id":"T1"}]}"#,
+            ),
+            ("add", r#"{"expected_account":"1","text":"Milk"}"#),
+            ("task", r#"{"expected_account":"1","id":"T1"}"#),
         ] {
             let (reply, _) = home.run(command, input, &closed());
             assert_eq!(
@@ -1036,7 +1065,11 @@ fn a_cache_that_cannot_be_removed_stores_no_token() {
             .starts_with("Can't remove the Todoist cache (%1).\u{1f}"),
         "{reply}"
     );
-    assert_eq!(fs::read_to_string(home.bin().join("item")).unwrap(), TOKEN);
+    assert!(
+        fs::read_to_string(home.bin().join("item"))
+            .unwrap()
+            .contains(TOKEN)
+    );
     assert_eq!(status["user"]["full_name"], "Ada Lovelace", "{status}");
 }
 
@@ -1120,16 +1153,19 @@ fn a_cache_that_cannot_be_written_after_storing_is_a_warning() {
             .starts_with("Can't save the Todoist cache (%1).\u{1f}"),
         "{reply}"
     );
-    assert_eq!(fs::read_to_string(home.bin().join("item")).unwrap(), OTHER);
+    assert!(
+        fs::read_to_string(home.bin().join("item"))
+            .unwrap()
+            .contains(OTHER)
+    );
     // Nothing of the previous account shows under the new token.
     assert!(
         !home.cache().exists(),
         "the previous account's cache stayed"
     );
-    assert_eq!(
-        status,
-        json!({"ok": true, "state": "signed_in", "user": null})
-    );
+    assert_eq!(status["state"], "signed_in");
+    assert_eq!(status["user"]["id"], "2");
+    assert_eq!(status["user"]["full_name"], "");
 }
 
 #[test]
@@ -1142,7 +1178,7 @@ fn an_explicit_inbox_in_the_text_is_kept() {
         created.clone(),
         json!({"sync_token": "S2", "items": [created]}),
     );
-    let input = json!({"text": "Buy milk #Inbox", "due_date": null, "project_id": "P2"});
+    let input = json!({"expected_account":"1","text": "Buy milk #Inbox", "due_date": null, "project_id": "P2"});
     let (reply, _) = home.run("add", &input.to_string(), &base);
     let seen = thread.join().unwrap();
     assert_eq!(reply["added"], "T5", "{reply}");
@@ -1156,7 +1192,7 @@ fn an_explicit_inbox_in_the_text_is_kept() {
         task("T6", "Buy milk"),
         json!({"sync_token": "S3", "items": []}),
     );
-    let input = json!({"text": "Buy milk, email#1 and C# books", "project_id": "P2"});
+    let input = json!({"expected_account":"1","text": "Buy milk, email#1 and C# books", "project_id": "P2"});
     home.run("add", &input.to_string(), &base);
     let seen = thread.join().unwrap();
     assert_eq!(decoded_commands(&seen[1])[0]["type"], "item_move");
@@ -1172,9 +1208,9 @@ fn a_cache_from_before_labels_gets_one_full_sync() {
         "projects": [{"id": "P1", "name": "Inbox", "inbox": true}], "sections": [], "tasks": [task("T0", "old")]});
     fs::write(home.cache(), old.to_string()).unwrap();
     fs::set_permissions(home.cache(), fs::Permissions::from_mode(0o600)).unwrap();
-    // The name still shows before the sync.
+    // A raw token has no verified owner yet: keep the old cache private.
     let (status, _) = home.run("status", "", &closed());
-    assert_eq!(status["user"]["full_name"], "Ada Lovelace", "{status}");
+    assert!(status["user"].is_null());
     let mut full = full_sync();
     full["labels"] = json!([{"id": "L1", "name": "Food", "color": "lime_green", "item_order": 1}]);
     let server = Server::start(
@@ -1212,7 +1248,11 @@ fn a_failed_full_sync_retry_keeps_the_previous_state() {
         ],
         TOKEN,
     );
-    let (reply, _) = home.run("add", r#"{"text":"Call Bob"}"#, &server.base);
+    let (reply, _) = home.run(
+        "add",
+        r#"{"expected_account":"1","text":"Call Bob"}"#,
+        &server.base,
+    );
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["stale"], true, "{reply}");
     assert_eq!(ids(&reply), ["T1", "T2", "T3", "T5"], "{reply}");
@@ -1239,7 +1279,11 @@ fn a_quick_add_without_an_answer_has_an_unknown_outcome() {
         drop(stream);
         request
     });
-    let (reply, _) = home.run("add", r#"{"text":"Call Bob"}"#, &base);
+    let (reply, _) = home.run(
+        "add",
+        r#"{"expected_account":"1","text":"Call Bob"}"#,
+        &base,
+    );
     let request = thread.join().unwrap();
     assert_eq!(request.path, "/tasks/quick");
     assert_eq!(reply["code"], "UNKNOWN_OUTCOME", "{reply}");
@@ -1248,13 +1292,17 @@ fn a_quick_add_without_an_answer_has_an_unknown_outcome() {
         "Todoist didn't answer. The task may have been added: check the list before adding it again."
     );
     // Nothing reached Todoist: an ordinary network error.
-    let (reply, _) = home.run("add", r#"{"text":"Call Bob"}"#, &closed());
+    let (reply, _) = home.run(
+        "add",
+        r#"{"expected_account":"1","text":"Call Bob"}"#,
+        &closed(),
+    );
     assert_eq!(reply["code"], "NETWORK", "{reply}");
 }
 
 #[test]
 fn quick_add_distinguishes_server_failures_from_clear_refusals() {
-    let home = Home::signed_in("add-server-error");
+    let home = synced("add-server-error");
     for (status_code, expected) in [
         (504, "UNKNOWN_OUTCOME"),
         (502, "UNKNOWN_OUTCOME"),
@@ -1265,7 +1313,11 @@ fn quick_add_distinguishes_server_failures_from_clear_refusals() {
         (429, "RATE_LIMITED"),
     ] {
         let server = Server::start(vec![status(status_code, "")], TOKEN);
-        let (reply, _) = home.run("add", r#"{"text":"Call Bob"}"#, &server.base);
+        let (reply, _) = home.run(
+            "add",
+            r#"{"expected_account":"1","text":"Call Bob"}"#,
+            &server.base,
+        );
         assert_eq!(reply["code"], expected, "HTTP {status_code}: {reply}");
         let seen = server.seen();
         assert_eq!(seen.len(), 1);
@@ -1281,7 +1333,11 @@ fn a_quick_add_answer_without_a_task_id_has_an_unknown_outcome() {
     // Todoist said yes, but what it sent doesn't name the task: it may exist.
     for body in ["", "{}", "not json", r#"{"id": "a b"}"#] {
         let server = Server::start(vec![status(200, body)], TOKEN);
-        let (reply, _) = home.run("add", r#"{"text":"Call Bob"}"#, &server.base);
+        let (reply, _) = home.run(
+            "add",
+            r#"{"expected_account":"1","text":"Call Bob"}"#,
+            &server.base,
+        );
         assert_eq!(reply["code"], "UNKNOWN_OUTCOME", "{body:?}: {reply}");
         assert_eq!(server.seen().len(), 1, "no follow-up for {body:?}");
     }
@@ -1344,7 +1400,7 @@ fn an_update_and_its_move_go_in_one_sync_with_one_result_per_task() {
         },
         json!([edited]),
     );
-    let input = json!({"commands": [
+    let input = json!({"expected_account":"1","commands": [
         {"op": "update", "id": "T1", "content": " Call Bob ", "priority": 4, "labels": ["phone"],
          "due_string": "tomorrow 9am", "deadline": "2026-12-01", "description": "Ask about\nthe trip",
          "project_id": "P2"},
@@ -1423,25 +1479,25 @@ fn an_invalid_update_never_reaches_todoist() {
     let home = synced("update-bad");
     for (input, message) in [
         (
-            json!({"commands": [{"op": "update", "id": "T1"}]}),
+            json!({"expected_account":"1","commands": [{"op": "update", "id": "T1"}]}),
             "The change has nothing to update.",
         ),
         (
-            json!({"commands": [{"op": "update", "id": "T1", "priority": 9}]}),
+            json!({"expected_account":"1","commands": [{"op": "update", "id": "T1", "priority": 9}]}),
             "Pick a priority from 1 to 4.",
         ),
         (
-            json!({"commands": [{"op": "update", "id": "T1", "section_id": ""}]}),
+            json!({"expected_account":"1","commands": [{"op": "update", "id": "T1", "section_id": ""}]}),
             "Moving a task out of its section needs the project's id.",
         ),
         (
-            json!({"commands": [{"op": "update", "id": "T1", "content": "x"},
+            json!({"expected_account":"1","commands": [{"op": "update", "id": "T1", "content": "x"},
                              {"op": "close", "id": "T1"}]}),
             "The same task is changed twice.",
         ),
         (
             // 51 changes are allowed, but each is two Sync commands.
-            json!({"commands": (0..51).map(|n| json!({"op": "update", "id": format!("T{n}"),
+            json!({"expected_account":"1","commands": (0..51).map(|n| json!({"op": "update", "id": format!("T{n}"),
                 "content": "x", "project_id": "P2"})).collect::<Vec<_>>()}),
             "These changes need more than 100 Todoist commands. Send fewer at a time.",
         ),
@@ -1454,7 +1510,7 @@ fn an_invalid_update_never_reaches_todoist() {
         );
     }
     // The longest single update fits the request limit and goes out.
-    let longest = json!({"commands": [{"op": "update", "id": "T1",
+    let longest = json!({"expected_account":"1","commands": [{"op": "update", "id": "T1",
         "description": "\u{1F600}".repeat(16_383),
         "labels": (0..50).map(|n| format!("{n:\u{1F600}>60}")).collect::<Vec<_>>()}]});
     let (base, thread) = apply_server(|_| json!("ok"), json!([]));
@@ -1470,7 +1526,11 @@ fn task_reads_one_description_and_writes_nothing() {
     let mut found = task("T1", "one");
     found["description"] = json!("Line 1\nLine 2");
     let server = Server::start(vec![ok(found.clone())], TOKEN);
-    let (reply, _) = home.run("task", r#"{"id":"T1"}"#, &server.base);
+    let (reply, _) = home.run(
+        "task",
+        r#"{"expected_account":"1","id":"T1"}"#,
+        &server.base,
+    );
     assert_eq!(
         reply,
         json!({"ok": true, "task": {"id": "T1", "description": "Line 1\nLine 2", "truncated": false}})
@@ -1485,14 +1545,23 @@ fn task_reads_one_description_and_writes_nothing() {
     // No description, or null: "".
     let server = Server::start(vec![ok(task("T1", "one"))], TOKEN);
     assert_eq!(
-        home.run("task", r#"{"id":"T1"}"#, &server.base).0["task"]["description"],
+        home.run(
+            "task",
+            r#"{"expected_account":"1","id":"T1"}"#,
+            &server.base
+        )
+        .0["task"]["description"],
         ""
     );
     // Longer than 16 384 characters: cut, and said so.
     let mut long = task("T1", "one");
     long["description"] = json!("é".repeat(20_000));
     let server = Server::start(vec![ok(long)], TOKEN);
-    let (reply, _) = home.run("task", r#"{"id":"T1"}"#, &server.base);
+    let (reply, _) = home.run(
+        "task",
+        r#"{"expected_account":"1","id":"T1"}"#,
+        &server.base,
+    );
     let text = reply["task"]["description"].as_str().unwrap();
     assert_eq!(text.chars().count(), 16_384);
     assert!(text.ends_with('…'));
@@ -1504,7 +1573,11 @@ fn task_reports_a_missing_oversized_or_wrong_task() {
     let home = synced("task-bad");
     let gone = "That task no longer exists in Todoist.";
     let server = Server::start(vec![status(404, r#"{"error":"Task not found"}"#)], TOKEN);
-    let (reply, _) = home.run("task", r#"{"id":"T1"}"#, &server.base);
+    let (reply, _) = home.run(
+        "task",
+        r#"{"expected_account":"1","id":"T1"}"#,
+        &server.base,
+    );
     assert_eq!(
         (reply["code"].as_str(), reply["error"].as_str()),
         (Some("NOT_FOUND"), Some(gone)),
@@ -1514,14 +1587,22 @@ fn task_reports_a_missing_oversized_or_wrong_task() {
         let mut done = task("T1", "one");
         done[flag] = json!(true);
         let server = Server::start(vec![ok(done)], TOKEN);
-        let (reply, _) = home.run("task", r#"{"id":"T1"}"#, &server.base);
+        let (reply, _) = home.run(
+            "task",
+            r#"{"expected_account":"1","id":"T1"}"#,
+            &server.base,
+        );
         assert_eq!(reply["code"], "NOT_FOUND", "{flag}: {reply}");
     }
     // Over 1 MiB: refused while it is read.
     let mut huge = task("T1", "one");
     huge["description"] = json!("x".repeat(1 << 20));
     let server = Server::start(vec![ok(huge)], TOKEN);
-    let (reply, _) = home.run("task", r#"{"id":"T1"}"#, &server.base);
+    let (reply, _) = home.run(
+        "task",
+        r#"{"expected_account":"1","id":"T1"}"#,
+        &server.base,
+    );
     assert_eq!(
         reply["error"], "Todoist sent an oversized reply.",
         "{reply}"
@@ -1531,7 +1612,11 @@ fn task_reports_a_missing_oversized_or_wrong_task() {
     wrong_type["description"] = json!(["x"]);
     for body in [task("T2", "two"), json!("nope"), wrong_type] {
         let server = Server::start(vec![ok(body.clone())], TOKEN);
-        let (reply, _) = home.run("task", r#"{"id":"T1"}"#, &server.base);
+        let (reply, _) = home.run(
+            "task",
+            r#"{"expected_account":"1","id":"T1"}"#,
+            &server.base,
+        );
         assert_eq!(
             reply["error"], "Todoist sent an unexpected reply.",
             "{body}: {reply}"
@@ -1539,7 +1624,12 @@ fn task_reports_a_missing_oversized_or_wrong_task() {
     }
     let server = Server::start(vec![ok(json!({}))], "another-token");
     assert_eq!(
-        home.run("task", r#"{"id":"T1"}"#, &server.base).0["code"],
+        home.run(
+            "task",
+            r#"{"expected_account":"1","id":"T1"}"#,
+            &server.base
+        )
+        .0["code"],
         "INVALID_TOKEN"
     );
     // Invalid ids never reach Todoist.
@@ -1556,6 +1646,117 @@ fn task_reports_a_missing_oversized_or_wrong_task() {
         );
     }
     // Signed out.
-    let (reply, _) = Home::new("task-out").run("task", r#"{"id":"T1"}"#, &closed());
+    let (reply, _) =
+        Home::new("task-out").run("task", r#"{"expected_account":"1","id":"T1"}"#, &closed());
     assert_eq!(reply["code"], "SIGNED_OUT", "{reply}");
+}
+
+#[test]
+fn sync_rejects_a_different_provider_account_and_keeps_the_previous_state() {
+    let home = synced("provider-account");
+    let item = home.bin().join("item");
+    let credential = fs::read(&item).unwrap();
+    let cache = fs::read(home.cache()).unwrap();
+    let server = Server::start(
+        vec![ok(json!({"sync_token": "S2", "user": other_user()}))],
+        TOKEN,
+    );
+
+    let (reply, _) = home.run("sync", "", &server.base);
+    assert_eq!(reply["code"], "HTTP", "accepted another account: {reply}");
+    assert!(fs::read(item).unwrap() == credential, "credential changed");
+    assert!(fs::read(home.cache()).unwrap() == cache, "cache changed");
+}
+
+#[test]
+fn a_shared_task_operation_stays_with_the_account_that_selected_it() {
+    let home = synced("owner");
+    let (old, _) = home.run("status", "", &closed());
+    let old_cache = fs::read(home.cache()).unwrap();
+    let mut shared = full_sync();
+    shared["user"] = other_user();
+    shared["items"] = json!([task("T1", "shared")]);
+    let server = Server::start(
+        vec![
+            ok(json!({"user": other_user()})),
+            ok(shared),
+            ok(json!({"sync_token": "S3"})),
+        ],
+        OTHER,
+    );
+    assert_eq!(
+        home.run(
+            "token-set",
+            &json!({"token": OTHER}).to_string(),
+            &server.base
+        )
+        .0["ok"],
+        true
+    );
+    // A restored cache belongs to the first account, even beside a verified new token.
+    fs::write(home.cache(), old_cache).unwrap();
+    let (status, _) = home.run("status", "", &closed());
+    assert_eq!(status["user"]["id"], other_user()["id"]);
+    let (new, _) = home.run("sync", "", &server.base);
+    assert_eq!(server.seen()[1].field("sync_token").as_deref(), Some("*"));
+    assert_eq!(ids(&new), ["T1"], "old account tasks survived the switch");
+    assert_ne!(old["user"]["id"], new["user"]["id"]);
+    let commands = json!([{"op":"close","id":"T1"}]);
+    for (command, input) in [
+        ("apply", json!({"commands":commands})),
+        ("add", json!({"text":"Private draft"})),
+        ("task", json!({"id":"T1"})),
+    ] {
+        let mut input = input;
+        input["expected_account"] = old["user"]["id"].clone();
+        let (reply, _) = home.run(command, &input.to_string(), &server.base);
+        assert_eq!(
+            reply["code"], "ACCOUNT_CHANGED",
+            "{command} used the replacement account"
+        );
+        assert_eq!(server.seen().len(), 2, "{command} reached Todoist");
+    }
+    let input = json!({"commands":commands, "expected_account":new["user"]["id"]});
+    let (base, accepted) = apply_server(|_| json!("ok"), json!([]));
+    let (reply, _) = home.run("apply", &input.to_string(), &base);
+    assert_eq!(reply["results"]["T1"], "ok");
+    let request = accepted.join().unwrap();
+    assert!(request.authorization == format!("Bearer {OTHER}"));
+    assert_eq!(decoded_commands(&request)[0]["args"]["id"], "T1");
+}
+
+#[test]
+fn a_replaced_raw_token_cannot_claim_the_previous_cache() {
+    let home = synced("legacy-owner");
+    fs::write(home.bin().join("item"), OTHER).unwrap();
+    let mut full = full_sync();
+    full["user"] = other_user();
+    let server = Server::start(vec![ok(full)], OTHER);
+    let status = home.run("status", "", &server.base).0;
+    assert_eq!(status["state"], "signed_in");
+    assert!(status["user"].is_null());
+    let request = r#"{"expected_account":"1","commands":[{"op":"close","id":"T1"}]}"#;
+    assert_eq!(
+        home.run("apply", request, &server.base).0["code"],
+        "ACCOUNT_CHANGED"
+    );
+    assert!(server.seen().is_empty());
+    let (reply, _) = home.run("sync", "", &server.base);
+    assert_eq!(reply["user"]["id"], "2");
+    assert_eq!(server.seen()[0].field("sync_token").as_deref(), Some("*"));
+    assert_eq!(
+        home.run("apply", request, &closed()).0["code"],
+        "ACCOUNT_CHANGED"
+    );
+    for expected in [Value::Null, json!(42), json!(""), json!("../2")] {
+        let request = json!({"expected_account": expected, "text":"note"});
+        assert_eq!(
+            home.run("add", &request.to_string(), &closed()).0["code"],
+            "INVALID_ARGUMENT"
+        );
+    }
+    assert_eq!(
+        home.run("add", r#"{"text":"note"}"#, &closed()).0["code"],
+        "INVALID_ARGUMENT"
+    );
 }

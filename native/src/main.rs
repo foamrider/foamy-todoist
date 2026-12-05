@@ -11,16 +11,25 @@
 //! foamy-todoist-helper token-set    < {"token":"…"}
 //! foamy-todoist-helper token-clear
 //! foamy-todoist-helper sync         < {} | {"full":true}
-//! foamy-todoist-helper apply        < {"commands":[{"op":"close","id":…},{"op":"due","id":…,"date":"YYYY-MM-DD[THH:MM:SS[Z]]"|null},{"op":"update","id":…,…}]}
-//! foamy-todoist-helper add          < {"text":…,"due_date":"YYYY-MM-DD"|null,"project_id":…|null}
-//! foamy-todoist-helper task         < {"id":…}
+//! foamy-todoist-helper apply        < {"expected_account":…,"commands":[{"op":"close","id":…},{"op":"due","id":…,"date":"YYYY-MM-DD[THH:MM:SS[Z]]"|null},{"op":"update","id":…,…}]}
+//! foamy-todoist-helper add          < {"expected_account":…,"text":…,"due_date":"YYYY-MM-DD"|null,"project_id":…|null}
+//! foamy-todoist-helper task         < {"expected_account":…,"id":…}
 //! ```
 //!
 //! Every command prints one JSON line, also on failure and panic.
 //!
 //! - `status` (no network): `{"ok":true,"state":"signed_in"|"signed_out","user":{…}|null}`,
-//!   the user from the cache (null until a sync or `token-set` brought one).
+//!   A matching cache supplies the user details. Without it a verified credential
+//!   supplies only the ID, and a legacy credential supplies no user.
 //!   A stored value that isn't a token is `INVALID_TOKEN`, as in `sync`.
+//! - `expected_account` is the verified `user.id` from status or sync. Under the
+//!   state lock, `apply`, `add` and `task` require a matching owner in the
+//!   keyring before sending any request. Missing or malformed IDs are
+//!   `INVALID_ARGUMENT`. An unverified or different owner is `ACCOUNT_CHANGED`.
+//!   The keyring item contains `v1`, the verified user ID and the token on
+//!   separate lines. A legacy raw token stays signed in. Its next sync reads
+//!   in full without using the old cache, then stores the verified pair.
+//!   Until then, status omits the cached user and task requests are refused.
 //! - `token-set` reads at most 4 KiB; the token is 1–256 printable ASCII
 //!   characters without whitespace. The cache directory is checked first,
 //!   then the token with a Sync request for the user (401/403:
@@ -96,7 +105,9 @@
 //!   `item_update` or `item_move` failed has that failure (the first), even
 //!   when the other command worked. Changes whose Sync request would pass
 //!   Todoist's 1 MiB are refused before it is sent (`INVALID_ARGUMENT`).
-//! - `add` creates the task with Quick Add (`POST /tasks/quick`: Todoist
+//! - `add` first checks a requested project against the account's cached projects.
+//!   A missing project returns `INVALID_ARGUMENT` before creation.
+//!   Quick Add creates the task (`POST /tasks/quick`: Todoist
 //!   parses dates, #project, @labels and p1–p4 in `text`, 1–500
 //!   characters). Then, in one Sync request with the read: `due_date` is set
 //!   when the task got no date, and the task moves to `project_id` when it
@@ -120,7 +131,7 @@
 //!   another id, is `HTTP`.
 //!
 //! Errors: `{"ok":false,"code":…,"error":…}` with code `INVALID_ARGUMENT`,
-//! `SIGNED_OUT`, `INVALID_TOKEN`, `KEYRING_UNAVAILABLE`, `KEYRING_LOCKED`,
+//! `SIGNED_OUT`, `ACCOUNT_CHANGED`, `INVALID_TOKEN`, `KEYRING_UNAVAILABLE`, `KEYRING_LOCKED`,
 //! `NETWORK`, `TIMEOUT`, `RATE_LIMITED` (HTTP 429, with `"retry_after"`
 //! seconds when Todoist gives them), `HTTP`, `TLS_UNSUPPORTED`, `BUSY`,
 //! `LOCK_UNAVAILABLE`, `NOT_FOUND` (`task` only), `UNKNOWN_OUTCOME` (`add` only: the Quick Add request
