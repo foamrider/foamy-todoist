@@ -147,10 +147,14 @@ pub fn cache_file() -> Result<PathBuf, Failure> {
 
 /// The cached state; a missing, unreadable, oversized or corrupt cache is
 /// an empty state (the next sync is a full one and replaces the file).
-pub fn load(path: &Path) -> State {
+fn load(path: &Path, account: Option<&str>) -> State {
+    let Some(account) = account else {
+        return State::empty();
+    };
     foamy_helper::fs::read_file_limited(path, MAX_CACHE)
         .ok()
         .and_then(|data| State::from_cache(&data))
+        .filter(|state| state.account() == Some(account))
         .unwrap_or_else(State::empty)
 }
 
@@ -175,12 +179,63 @@ pub fn valid_token(token: &str) -> bool {
     (1..=256).contains(&token.len()) && token.bytes().all(|b| (0x21..=0x7e).contains(&b))
 }
 
-/// The stored token, or why there is none.
-fn stored_token(vault: &SecretTool) -> Result<String, Failure> {
-    match vault.get()? {
-        None => Err(signed_out()),
-        Some(token) if valid_token(&token) => Ok(token),
-        Some(_) => Err(invalid_token()),
+/// A raw token predates account binding. Only a full read can establish its
+/// owner. Store the verified pair as one secret, so replacement is atomic.
+struct Credential {
+    token: String,
+    account: Option<String>,
+}
+
+impl Credential {
+    fn read(vault: &SecretTool) -> Result<Self, Failure> {
+        let secret = vault.get()?.ok_or_else(signed_out)?;
+        if valid_token(&secret) {
+            return Ok(Self {
+                token: secret,
+                account: None,
+            });
+        }
+        let (account, token) = secret
+            .strip_prefix("v1\n")
+            .and_then(|pair| pair.split_once('\n'))
+            .filter(|(account, token)| model::valid_id(account) && valid_token(token))
+            .ok_or_else(invalid_token)?;
+        Ok(Self {
+            token: token.to_string(),
+            account: Some(account.to_string()),
+        })
+    }
+
+    fn store(vault: &SecretTool, account: &str, token: &str) -> Result<(), Failure> {
+        vault.put(&format!("v1\n{account}\n{token}"))
+    }
+
+    /// A cache can disappear while the panel still has a valid snapshot.
+    /// Keep the authenticated owner on replies even if an add's follow-up fails.
+    fn state(&self, path: &Path) -> State {
+        let mut state = load(path, self.account.as_deref());
+        if state.user.is_none()
+            && let Some(account) = &self.account
+        {
+            state.user = model::normalize_user(&json!({"id": account}));
+        }
+        state
+    }
+
+    fn for_request(vault: &SecretTool, request: &Map<String, Value>) -> Result<Self, Failure> {
+        let credential = Self::read(vault)?;
+        let expected = request
+            .get("expected_account")
+            .and_then(Value::as_str)
+            .filter(|id| model::valid_id(id))
+            .ok_or_else(|| invalid("Refresh Todoist before changing tasks."))?;
+        if credential.account.as_deref() != Some(expected) {
+            return Err(Failure::coded(
+                "ACCOUNT_CHANGED",
+                "The Todoist account changed. Retry to load the current account.",
+            ));
+        }
+        Ok(credential)
     }
 }
 
@@ -261,7 +316,7 @@ fn uuids(count: usize) -> Result<Vec<String>, Failure> {
 /// failed retry leaves `state` as it was. Returns the reply.
 fn exchange(
     client: &Client,
-    token: &str,
+    credential: &Credential,
     state: &mut State,
     commands: &[Value],
 ) -> Result<Value, Failure> {
@@ -275,12 +330,17 @@ fn exchange(
         if let Some(commands) = &commands {
             fields.push(("commands", commands.clone()));
         }
-        let reply = client.post("/sync", token, Body::Form(&fields))?;
+        let reply = client.post("/sync", &credential.token, Body::Form(&fields))?;
         match reply.status {
             200 => {
                 candidate
                     .merge(&reply.body, &model::now_rfc3339())
                     .map_err(|()| unexpected())?;
+                if let Some(account) = credential.account.as_deref()
+                    && candidate.account() != Some(account)
+                {
+                    return Err(unexpected());
+                }
                 *state = candidate;
                 return Ok(reply.body);
             }
@@ -335,14 +395,14 @@ impl Context {
     /// isn't a token is `INVALID_TOKEN`, as in every other command.
     pub fn status(&self) -> Result<Value, Failure> {
         let _lock = self.lock()?;
-        match stored_token(&self.vault) {
-            Ok(_) => {}
+        let credential = match Credential::read(&self.vault) {
+            Ok(credential) => credential,
             Err(failure) if failure.code == "SIGNED_OUT" => {
                 return Ok(json!({"ok": true, "state": "signed_out", "user": null}));
             }
             Err(failure) => return Err(failure),
-        }
-        let state = load(&cache_file()?);
+        };
+        let state = credential.state(&cache_file()?);
         Ok(json!({"ok": true, "state": "signed_in", "user": state.user}))
     }
 
@@ -375,7 +435,11 @@ impl Context {
         // goes before the token is stored, so a cache that can't be removed
         // leaves the previous token and its cache together.
         remove(&path)?;
-        self.vault.put(token)?;
+        Credential::store(
+            &self.vault,
+            user["id"].as_str().ok_or_else(unexpected)?,
+            token,
+        )?;
         let mut state = State::empty();
         state.user = Some(user.clone());
         let mut out = json!({"ok": true, "state": "signed_in", "user": user});
@@ -400,13 +464,17 @@ impl Context {
     pub fn sync(&self, request: &Map<String, Value>) -> Result<Value, Failure> {
         let client = Context::client()?;
         let _lock = self.lock()?;
-        let token = stored_token(&self.vault)?;
+        let credential = Credential::read(&self.vault)?;
         let path = cache_file()?;
-        let mut state = load(&path);
+        let mut state = credential.state(&path);
         if request.get("full").and_then(Value::as_bool) == Some(true) {
             state.reset();
         }
-        exchange(&client, &token, &mut state, &[])?;
+        exchange(&client, &credential, &mut state, &[])?;
+        let owner = state.account().ok_or_else(unexpected)?;
+        if credential.account.is_none() {
+            Credential::store(&self.vault, owner, &credential.token)?;
+        }
         save(&path, &state)?;
         Ok(reply(&state))
     }
@@ -415,9 +483,9 @@ impl Context {
         let changes = parse_changes(request)?;
         let client = Context::client()?;
         let _lock = self.lock()?;
-        let token = stored_token(&self.vault)?;
+        let credential = Credential::for_request(&self.vault, request)?;
         let path = cache_file()?;
-        let mut state = load(&path);
+        let mut state = credential.state(&path);
         // Each change is one or two Sync commands (an update and a move);
         // `planned` keeps which UUIDs belong to which task.
         let mut commands = Vec::new();
@@ -437,7 +505,7 @@ impl Context {
                 "These changes need more than 100 Todoist commands. Send fewer at a time.",
             ));
         }
-        let sync_reply = exchange(&client, &token, &mut state, &commands)?;
+        let sync_reply = exchange(&client, &credential, &mut state, &commands)?;
         // One result per task: its first command that failed, else "ok".
         let mut results = Map::new();
         for (id, ids) in planned {
@@ -462,9 +530,16 @@ impl Context {
         let add = parse_add(request)?;
         let client = Context::client()?;
         let _lock = self.lock()?;
-        let token = stored_token(&self.vault)?;
+        let credential = Credential::for_request(&self.vault, request)?;
         let path = cache_file()?;
-        let mut state = load(&path);
+        let mut state = credential.state(&path);
+        // A queued add may outlive its project. Check the latest local snapshot
+        // before Quick Add creates a task that cannot be moved there.
+        if let Some(project) = &add.project_id
+            && !state.projects.contains_key(project)
+        {
+            return Err(invalid("This project is unavailable. Choose another view."));
+        }
         // Reserve any follow-up IDs before creation: once Todoist returns a
         // task ID, entropy failure must never turn the add into a refusal.
         let mut ids =
@@ -475,7 +550,7 @@ impl Context {
         let reply_body = client
             .post(
                 "/tasks/quick",
-                &token,
+                &credential.token,
                 Body::Json(&json!({"text": add.text})),
             )
             .map_err(|failure| {
@@ -534,7 +609,7 @@ impl Context {
         // Set when the follow-up sync failed: the snapshot is the cache plus
         // the new task, not a fresh read.
         let mut follow_up_failed: Option<Failure> = None;
-        let mut warning = match exchange(&client, &token, &mut state, &commands) {
+        let mut warning = match exchange(&client, &credential, &mut state, &commands) {
             Ok(sync_reply) => ids
                 .iter()
                 .map(|uuid| result(&sync_reply, uuid))
@@ -585,7 +660,7 @@ impl Context {
         let client = Context::client()?.with_max_bytes(MAX_TASK_REPLY);
         let token = {
             let _lock = self.lock()?;
-            stored_token(&self.vault)?
+            Credential::for_request(&self.vault, request)?.token
         };
         // The id is letters, digits, `_` and `-` only: safe in the path.
         let reply = client.get(&format!("/tasks/{id}"), &token)?;

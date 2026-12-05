@@ -1677,6 +1677,21 @@ function freshSnapshot(reply) {
   return !!reply && reply.ok === true && reply.stale !== true
 }
 
+// Publish the row and editor lookups together. Each open panel rebuilds
+// its list once when a batch changes several kinds of operation.
+function operationViews(operations) {
+  var views = { struck: dict(), sending: dict(), unconfirmed: dict(), moves: dict(), movesSent: dict(), shownMoves: dict() }
+  operations.forEach(function (op, id) {
+    if (op.state === "move" || op.state === "moveSent") {
+      var moves = op.state === "move" ? views.moves : views.movesSent
+      moves[id] = op.day
+      views.shownMoves[id] = op.day
+    } else
+      views[op.state][id] = true
+  })
+  return views
+}
+
 // Milliseconds from `now` to the next local midnight (the Today count
 // changes then), at least one second.
 function msToMidnight(now) {
@@ -1689,7 +1704,7 @@ if (typeof module !== "undefined")
     WEB, webUrl, validId, validDate, colorRole, priorityRole, ringLook, RING_HOVER, RING_DONE, dayKey, addDays, daysBetween, dueOf, dayKind, plainText,
     has, othersTask, index, treeOrder, counts, rows, railProjects, parseReply, messageParts, backoffSeconds, msToMidnight,
     TRUNCATED_TEXT, EMPTY_TEXTS, emptyText, suggestions, applySuggestion, suggestionTyped, typedAfter, weekDayHeading,
-    upcomingGroup, upcomingHeading, trailingDay, UPCOMING_KEYS, detailDate, DETAIL_KEYS, openArgv, DEFAULT_RETRY_SECONDS, retryDelayMs, freshSnapshot,
+    upcomingGroup, upcomingHeading, trailingDay, UPCOMING_KEYS, detailDate, DETAIL_KEYS, openArgv, DEFAULT_RETRY_SECONDS, retryDelayMs, freshSnapshot, operationViews,
     MAX_TEXT, quickAddTokens, quickAddRuns, PLACEHOLDER_KEYS, addPlaceholder, dueWords, dayWords, dayRole, weekColumns, shiftedDay, capitalized, dayDate,
     weekEndOf, searchWords, matchRuns, movedDue, movedDate, FOLD_BEFORE, FOLD_FROM, BLOCK_MINUTES, timelineRows, timelineAt, MAX_LANES, WHEN_KEYS, todayOverview, listOverview, upcomingOverview, overview, AHEAD_KEYS, aheadText
   }
