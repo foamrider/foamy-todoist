@@ -524,7 +524,7 @@ catalogs cover everything, with matching placeholders and no unused entries.
 
 ## Install
 
-Requires Omarchy 4.5.
+Requires Omarchy 4.5 or 4.6.
 
 ```sh
 omarchy plugin add https://github.com/foamrider/foamy-todoist.git --enable
