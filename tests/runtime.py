@@ -2649,10 +2649,10 @@ ShellRoot {
       if (!check(view.cursor.index === view.switchStop && tabs.hasCursor, "↑ from the first row reaches the tabs (" + view.cursor.index + ")")) return;
       view.moveRequested(-1, 0);
       view.returnRequested();
-      view.activateRequested();
+      view.activateRequested(Qt.NoModifier);
       if (!check(view.view === "inbox", "← and Enter on the tabs show Inbox (" + view.view + ")")) return;
       view.moveRequested(1, 0);
-      view.activateRequested();
+      view.activateRequested(Qt.NoModifier);
       if (!check(view.view === "today", "→ and Space show Today again (" + view.view + ")")) return;
       // ↑ from the tabs: ⋯, Search, +; Enter on +: the band field opens.
       view.moveRequested(0, -1);
@@ -2662,7 +2662,7 @@ ShellRoot {
       view.moveRequested(0, -1);
       if (!check(view.cursor.index === view.addStop && plus.hasCursor, "then Search, then + (" + view.cursor.index + ")")) return;
       view.returnRequested();
-      view.activateRequested();
+      view.activateRequested(Qt.NoModifier);
       break;
     case 5:
       if (!check(view.fieldOpen && view.band.fieldOpen && view.blocked && !view.band.buttonsActive, "Enter opened the band field, with the keys; the buttons are inert")) return;
@@ -2710,17 +2710,17 @@ ShellRoot {
       if (!check(lit.length === 1 && lit[0].entry.id === "t1", "the first row has the cursor")) return;
       if (!check(!view.blocked, "the catcher has the keys again")) return;
       // Space: complete, the row stays struck with Undo.
-      view.activateRequested();
+      view.activateRequested(Qt.NoModifier);
       break;
     case 7:
       if (!check(store.struck.t1 === true && shell.highlighted(view)[0].struck && shell.find(shell.highlighted(view)[0], "undo").visible, "t1 is struck, with Undo")) return;
       // Space again: undone, nothing was sent.
-      view.activateRequested();
+      view.activateRequested(Qt.NoModifier);
       break;
     case 8:
       if (!check(!store.struck.t1 && shell.calls("apply").length === 0, "undo cancelled the completion; nothing sent")) return;
       shell.put("reply-apply.json", JSON.stringify(Object.assign(shell.snapshot(["t1"]), { results: { t1: "ok" } })));
-      view.activateRequested();
+      view.activateRequested(Qt.NoModifier);
       break;
     case 9:
       // One apply call with the close, after the undo window.
@@ -3340,7 +3340,7 @@ ShellRoot {
       if (!check(button.visible && button.hasCursor && button.label === "Todoist", "the footer button has the cursor")) return;
       shell.expectedUrl = Model.webUrl(view.view, view.projectId);
       view.returnRequested();
-      view.activateRequested();
+      view.activateRequested(Qt.NoModifier);
       break;
     case 35:
       if (!check(JSON.stringify(shell.opened()[0]) === JSON.stringify(["xdg-open", shell.expectedUrl]), "the default opens the link with xdg-open (" + JSON.stringify(shell.opened()) + ")")) return;
@@ -3401,7 +3401,7 @@ ShellRoot {
       closeResults[shell.ringTask] = "ok";
       shell.put("reply-apply.json", JSON.stringify(Object.assign(shell.snapshot(), { results: closeResults })));
       shell.callsBefore = shell.calls("apply").length;
-      view.activateRequested();
+      view.activateRequested(Qt.NoModifier);
       if (!check(store.struck[shell.ringTask] === true && store.undoWindow.running, "Space struck " + shell.ringTask + ", its undo window runs")) return;
       one.close();
       if (!check(!store.undoWindow.running && store.sending[shell.ringTask] === true && Object.keys(store.struck).length === 0, "closing sent the completion at once (" + JSON.stringify([store.undoWindow.running, store.sending, store.struck]) + ")")) return;
@@ -4109,7 +4109,7 @@ ShellRoot {
               // Enter on the row: the page; a description read that fails says so, with Retry.
               shell.put("reply-task.json", JSON.stringify({ ok: false, code: "NETWORK", error: "Can't reach Todoist. Check your connection." }));
               view.returnRequested();
-              view.activateRequested();
+              view.activateRequested(Qt.NoModifier);
             });
           });
         });
