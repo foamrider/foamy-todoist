@@ -1694,7 +1694,7 @@ PanelKeyCatcher {
       tooltipText: root.searching ? FoamyI18n.t("Close search") : FoamyI18n.t("Cancel")
       onClicked: root.cancelField()
     }
-    FoamyIcon {
+    FoamyBusyIcon {
       id: spinner
       objectName: "addSpinner"
       visible: root.addBusy && root.adding
@@ -1703,16 +1703,8 @@ PanelKeyCatcher {
       anchors.rightMargin: (parent.height - width) / 2
       width: FoamyStyle.iconSize
       height: width
-      name: "refresh-cw"
+      spinning: root.active
       color: FoamyPalette.mutedText
-      RotationAnimation on rotation {
-        running: spinner.visible && root.active && !FoamyMotion.reduceMotion
-        from: 0
-        to: 360
-        duration: FoamyMotion.spin
-        loops: Animation.Infinite
-        onStopped: spinner.rotation = 0
-      }
     }
   }
 
