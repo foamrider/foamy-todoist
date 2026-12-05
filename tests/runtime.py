@@ -11,8 +11,7 @@ Nothing reaches Todoist or a keyring.
 
   python3 tests/runtime.py
 
-The host is Omarchy 4.5, the installed /usr/share/omarchy/shell
-(FOAMY_HOST_45 picks another 4.5 tree).
+The kit selects the configured test shell or the installed release.
 """
 
 import json
@@ -31,7 +30,6 @@ kit = Path(
         plugin.parent / "foamy-kit",
     )
 )
-os.environ.setdefault("FOAMY_HOST_45", "/usr/share/omarchy/shell")
 sys.path.insert(0, str(kit / "preview"))
 import harness  # noqa: E402
 import hostenv  # noqa: E402
@@ -5355,7 +5353,9 @@ ShellRoot {
 
 
 def check_settings_labels(plugin_copy):
-    labels = harness.Run("4.5", SETTINGS, plugin=plugin_copy, language="en", prefix="foamy-todoist-settings-")
+    labels = harness.Run(
+        harness.test_host(), SETTINGS, plugin=plugin_copy, language="en", prefix="foamy-todoist-settings-"
+    )
     try:
         labels.run(timeout=20)
         if not labels.ok or labels.host_commands():
@@ -5366,7 +5366,7 @@ def check_settings_labels(plugin_copy):
 
 copy = Path(tempfile.mkdtemp(prefix="foamy-todoist-runtime-plugin-"))
 run = harness.Run(
-    "4.5",
+    harness.test_host(),
     SHELL,
     plugin=offscreen_copy(copy / "plugin"),
     prefix="foamy-todoist-runtime-",
