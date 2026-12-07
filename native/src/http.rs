@@ -15,8 +15,8 @@ use ureq::config::AutoHeaderValue;
 use ureq::tls::{Certificate, RootCerts, TlsConfig, TlsProvider};
 use ureq::unversioned::resolver::{DefaultResolver, Resolver};
 use ureq::unversioned::transport::{
-    Buffers, ConnectProxyConnector, ConnectionDetails, Connector, NextTimeout, RustlsConnector,
-    TcpConnector, Transport,
+    Buffers, ConnectProxyConnector, ConnectionDetails, Connector, Either, NextTimeout,
+    RustlsConnector, TcpConnector, Transport,
 };
 use ureq::{Agent, Proxy, Timeout};
 
@@ -93,24 +93,6 @@ impl Deadline {
     }
 }
 
-#[derive(Debug)]
-struct DeadlineConnector(Deadline);
-
-impl<In: Transport> Connector<In> for DeadlineConnector {
-    type Out = DeadlineTransport<In>;
-
-    fn connect(
-        &self,
-        _details: &ConnectionDetails,
-        chained: Option<In>,
-    ) -> Result<Option<Self::Out>, ureq::Error> {
-        Ok(chained.map(|inner| DeadlineTransport {
-            inner,
-            deadline: self.0.clone(),
-        }))
-    }
-}
-
 /// How long a connect to one address may take while other addresses are
 /// left to try. A healthy route answers well within it, and it leaves room
 /// for one lost SYN (Linux resends it after 1 s).
@@ -122,19 +104,23 @@ const ATTEMPT: Duration = Duration::from_millis(2500);
 /// the budget geometrically, so a host that lists eight AAAA records first
 /// (CloudFront) left its IPv4 addresses a few milliseconds when the IPv6
 /// route drops packets.
-#[derive(Debug, Default)]
-struct FallbackConnector(TcpConnector);
+#[derive(Debug)]
+struct FallbackConnector {
+    deadline: Deadline,
+    sent: Arc<AtomicBool>,
+}
 
 impl<In: Transport> Connector<In> for FallbackConnector {
-    type Out = <TcpConnector as Connector<In>>::Out;
+    type Out = Either<In, DeadlineTransport<<TcpConnector as Connector<()>>::Out>>;
 
     fn connect(
         &self,
         details: &ConnectionDetails,
         chained: Option<In>,
     ) -> Result<Option<Self::Out>, ureq::Error> {
-        if chained.is_some() {
-            return self.0.connect(details, chained);
+        // A proxy tunnel already has a deadline on its underlying socket.
+        if let Some(tunnel) = chained {
+            return Ok(Some(Either::A(tunnel)));
         }
         let started = Instant::now();
         let budget = *details.timeout.after;
@@ -169,12 +155,21 @@ impl<In: Transport> Connector<In> for FallbackConnector {
                 run_connector: details.run_connector.clone(),
                 register_shutdown: details.register_shutdown.clone(),
             };
-            match self.0.connect(&single, None) {
+            match TcpConnector::default().connect(&single, None::<()>) {
+                Ok(transport) => {
+                    return Ok(transport.map(|inner| {
+                        Either::B(DeadlineTransport {
+                            inner,
+                            deadline: self.deadline.clone(),
+                            sent: self.sent.clone(),
+                        })
+                    }));
+                }
                 Err(error @ ureq::Error::Timeout(_)) => last = Some(error),
                 Err(ureq::Error::Io(error)) if elsewhere(&error) => {
                     last = Some(ureq::Error::Io(error));
                 }
-                done => return done,
+                Err(error) => return Err(error),
             }
         }
         if started.elapsed() >= budget {
@@ -213,6 +208,7 @@ fn interleave(addrs: &[SocketAddr]) -> Vec<SocketAddr> {
 #[derive(Debug)]
 struct DeadlineTransport<T> {
     inner: T,
+    sent: Arc<AtomicBool>,
     deadline: Deadline,
 }
 
@@ -243,59 +239,18 @@ impl<T: Transport> Transport for DeadlineTransport<T> {
         self.inner.buffers()
     }
     fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
-        let timeout = self.cap(timeout)?;
-        self.inner.transmit_output(amount, timeout)
-    }
-    fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
-        let timeout = self.cap(timeout)?;
-        self.inner.await_input(timeout)
-    }
-    fn is_open(&mut self) -> bool {
-        self.inner.is_open()
-    }
-    fn is_tls(&self) -> bool {
-        self.inner.is_tls()
-    }
-}
-
-/// Notes when the HTTP request starts to go out. It sits above TLS, so only
-/// the request's own bytes count (not a handshake or a proxy's CONNECT):
-/// once set, the server may have the request, whatever happens after.
-#[derive(Debug)]
-struct SentConnector(Arc<AtomicBool>);
-
-impl<In: Transport> Connector<In> for SentConnector {
-    type Out = SentTransport<In>;
-
-    fn connect(
-        &self,
-        _details: &ConnectionDetails,
-        chained: Option<In>,
-    ) -> Result<Option<Self::Out>, ureq::Error> {
-        Ok(chained.map(|inner| SentTransport {
-            inner,
-            sent: self.0.clone(),
-        }))
-    }
-}
-
-#[derive(Debug)]
-struct SentTransport<T> {
-    inner: T,
-    sent: Arc<AtomicBool>,
-}
-
-impl<T: Transport> Transport for SentTransport<T> {
-    fn buffers(&mut self) -> &mut dyn Buffers {
-        self.inner.buffers()
-    }
-    fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
+        let timeout = self.cap(timeout)?.for_write();
+        if timeout.after.is_zero() {
+            return Err(ureq::Error::Timeout(timeout.reason));
+        }
+        // TCP can fail after a partial write. Past this point dispatch is possible.
         if amount > 0 {
             self.sent.store(true, Ordering::SeqCst);
         }
         self.inner.transmit_output(amount, timeout)
     }
     fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
+        let timeout = self.cap(timeout)?;
         self.inner.await_input(timeout)
     }
     fn is_open(&mut self) -> bool {
@@ -303,6 +258,30 @@ impl<T: Transport> Transport for SentTransport<T> {
     }
     fn is_tls(&self) -> bool {
         self.inner.is_tls()
+    }
+}
+
+/// Socket writes during proxy negotiation and the TLS handshake cannot deliver
+/// a Todoist request. Preserve the previous dispatch state across connection
+/// setup, including recursive connections to a proxy.
+#[derive(Debug)]
+struct HttpConnector<C> {
+    inner: C,
+    sent: Arc<AtomicBool>,
+}
+
+impl<C: Connector> Connector for HttpConnector<C> {
+    type Out = C::Out;
+
+    fn connect(
+        &self,
+        details: &ConnectionDetails,
+        chained: Option<()>,
+    ) -> Result<Option<Self::Out>, ureq::Error> {
+        let previously_sent = self.sent.load(Ordering::SeqCst);
+        let result = self.inner.connect(details, chained);
+        self.sent.store(previously_sent, Ordering::SeqCst);
+        result
     }
 }
 
@@ -355,12 +334,16 @@ impl Client {
             );
         }
         let sent = Arc::new(AtomicBool::new(false));
-        let connector =
-            ().chain(ConnectProxyConnector::default())
-                .chain(FallbackConnector::default())
-                .chain(DeadlineConnector(deadline.clone()))
-                .chain(RustlsConnector::default())
-                .chain(SentConnector(sent.clone()));
+        let connector = HttpConnector {
+            inner: ()
+                .chain(ConnectProxyConnector::default())
+                .chain(FallbackConnector {
+                    deadline: deadline.clone(),
+                    sent: sent.clone(),
+                })
+                .chain(RustlsConnector::default()),
+            sent: sent.clone(),
+        };
         Client {
             base,
             agent: Agent::with_parts(config.build(), connector, resolver),
@@ -607,6 +590,50 @@ mod tests {
             .unwrap_err();
         assert_eq!(failure.code, "TIMEOUT");
         assert!(!client.request_sent(), "task creation was never dispatched");
+    }
+
+    #[test]
+    fn expiry_after_resolution_sends_no_creation_bytes() {
+        #[derive(Debug)]
+        struct ExpireAtResolution {
+            deadline: Arc<OnceLock<Deadline>>,
+            address: SocketAddr,
+        }
+
+        impl Resolver for ExpireAtResolution {
+            fn resolve(
+                &self,
+                _uri: &ureq::http::Uri,
+                _config: &ureq::config::Config,
+                _timeout: NextTimeout,
+            ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+                self.deadline.get().unwrap().set(Instant::now());
+                let mut addrs = self.empty();
+                addrs.push(self.address);
+                Ok(addrs)
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let deadline = Arc::new(OnceLock::new());
+        let resolver = ExpireAtResolution {
+            deadline: deadline.clone(),
+            address: listener.local_addr().unwrap(),
+        };
+        let client = Client::with_resolver("http://fixture.test".into(), TIMEOUT, resolver);
+        deadline.set(client.deadline.clone()).unwrap();
+        let failure = client
+            .post("/tasks/quick", "t", Body::Json(&Value::Null))
+            .unwrap_err();
+        let possibly_sent = client.request_sent();
+        drop(client);
+
+        listener.set_nonblocking(true).unwrap();
+        let (mut socket, _) = listener.accept().unwrap();
+        socket.set_read_timeout(Some(TIMEOUT)).unwrap();
+        assert_eq!(socket.read(&mut [0; 1]).unwrap(), 0);
+        assert_eq!(failure.code, "TIMEOUT");
+        assert!(!possibly_sent, "the socket received no creation bytes");
     }
 
     #[test]
