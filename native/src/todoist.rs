@@ -196,8 +196,9 @@ impl Credential {
             });
         }
         let (account, token) = secret
-            .strip_prefix("v1\n")
-            .and_then(|pair| pair.split_once('\n'))
+            .strip_prefix("v2 ")
+            .and_then(|pair| pair.split_once(' '))
+            .or_else(|| secret.strip_prefix("v1\n")?.split_once('\n'))
             .filter(|(account, token)| model::valid_id(account) && valid_token(token))
             .ok_or_else(invalid_token)?;
         Ok(Self {
@@ -207,7 +208,9 @@ impl Credential {
     }
 
     fn store(vault: &SecretTool, account: &str, token: &str) -> Result<(), Failure> {
-        vault.put(&format!("v1\n{account}\n{token}"))
+        // GNOME's passwordless keyring writes text verbatim. Spaces keep the
+        // record on one line and cannot occur in an account ID or raw token.
+        vault.put(&format!("v2 {account} {token}"))
     }
 
     /// A cache can disappear while the panel still has a valid snapshot.

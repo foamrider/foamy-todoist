@@ -300,10 +300,11 @@ fn token_set_verifies_stores_and_never_leaks() {
         Some(r#"["user"]"#)
     );
     // Stored on stdin, never in argv; the cache holds no token.
+    let stored = fs::read_to_string(home.bin().join("item")).unwrap();
+    assert!(stored.contains(TOKEN));
     assert!(
-        fs::read_to_string(home.bin().join("item"))
-            .unwrap()
-            .contains(TOKEN)
+        !stored.contains(['\r', '\n']),
+        "a line break makes GNOME's passwordless keyring unreadable after restart"
     );
     let log = fs::read_to_string(home.bin().join("log")).unwrap();
     assert!(!log.contains(TOKEN), "{log}");
@@ -320,6 +321,14 @@ fn token_set_verifies_stores_and_never_leaks() {
     let (status, _) = home.run("status", "", &closed());
     assert_eq!(status["state"], "signed_in");
     assert_eq!(status["user"]["email"], "ada@example.com");
+}
+
+#[test]
+fn previous_multiline_credential_preserves_its_verified_account() {
+    let home = Home::new("previous-credential");
+    fs::write(home.bin().join("item"), format!("v1\n123\n{TOKEN}")).unwrap();
+    let (reply, _) = home.run("status", "", &closed());
+    assert_eq!(reply["user"]["id"], "123");
 }
 
 #[test]
