@@ -35,6 +35,10 @@ impl Seen {
             (key == name).then(|| decode(value))
         })
     }
+    fn requests_items(&self) -> bool {
+        self.field("resource_types")
+            .is_some_and(|types| types.contains(r#""items""#))
+    }
 }
 
 fn decode(text: &str) -> String {
@@ -178,7 +182,7 @@ impl Home {
 
     fn signed_in(tag: &str) -> Home {
         let home = Home::new(tag);
-        fs::write(home.0.join("bin/item"), TOKEN).unwrap();
+        fs::write(home.0.join("bin/item"), format!("v2 1 {TOKEN}")).unwrap();
         home
     }
 
@@ -300,10 +304,11 @@ fn token_set_verifies_stores_and_never_leaks() {
         Some(r#"["user"]"#)
     );
     // Stored on stdin, never in argv; the cache holds no token.
+    let stored = fs::read_to_string(home.bin().join("item")).unwrap();
+    assert!(stored.contains(TOKEN));
     assert!(
-        fs::read_to_string(home.bin().join("item"))
-            .unwrap()
-            .contains(TOKEN)
+        !stored.contains(['\r', '\n']),
+        "a line break makes GNOME's passwordless keyring unreadable after restart"
     );
     let log = fs::read_to_string(home.bin().join("log")).unwrap();
     assert!(!log.contains(TOKEN), "{log}");
@@ -320,6 +325,53 @@ fn token_set_verifies_stores_and_never_leaks() {
     let (status, _) = home.run("status", "", &closed());
     assert_eq!(status["state"], "signed_in");
     assert_eq!(status["user"]["email"], "ada@example.com");
+}
+
+#[test]
+fn previous_multiline_credential_preserves_its_verified_account() {
+    let home = Home::new("previous-credential");
+    let item = home.bin().join("item");
+    let original = format!("v1\n1\n{TOKEN}");
+    fs::write(&item, &original).unwrap();
+    let (reply, _) = home.run("status", "", &closed());
+    assert_eq!(reply["user"]["id"], "1");
+    let server = Server::start(vec![ok(full_sync())], TOKEN);
+    let (reply, _) = home.run("sync", "", &server.base);
+    assert_eq!(reply["user"]["id"], "1");
+    assert!(
+        fs::read(&item).unwrap() == original.as_bytes(),
+        "existing keyring item changed"
+    );
+    assert!(
+        !fs::read_to_string(home.bin().join("log"))
+            .unwrap()
+            .lines()
+            .any(|line| line.starts_with("store ") || line.starts_with("clear "))
+    );
+}
+
+#[test]
+fn full_refresh_leaves_a_raw_token_untouched() {
+    let home = Home::new("raw-no-rewrite");
+    let item = home.bin().join("item");
+    fs::write(&item, TOKEN).unwrap();
+    let server = Server::start(vec![ok(full_sync())], TOKEN);
+    let (reply, _) = home.run("sync", "", &server.base);
+    assert_eq!(reply["user"]["id"], "1");
+    let server = Server::start(
+        vec![ok(json!({"user": user()})), ok(task("T1", "one"))],
+        TOKEN,
+    );
+    let (reply, _) = home.run(
+        "task",
+        r#"{"expected_account":"1","id":"T1"}"#,
+        &server.base,
+    );
+    assert_eq!(reply["task"]["id"], "T1");
+    assert!(
+        fs::read(item).unwrap() == TOKEN.as_bytes(),
+        "refresh rewrote the raw token"
+    );
 }
 
 #[test]
@@ -810,7 +862,7 @@ fn signed_out_and_locked_keyrings() {
     );
 
     // Signed in with cached tasks, then the keyring locks.
-    fs::write(home.bin().join("item"), TOKEN).unwrap();
+    fs::write(home.bin().join("item"), format!("v2 1 {TOKEN}")).unwrap();
     let server = Server::start(vec![ok(full_sync())], TOKEN);
     home.run("sync", "", &server.base);
     assert!(home.cache().exists());
@@ -843,7 +895,10 @@ fn signed_out_and_locked_keyrings() {
 fn a_stored_value_that_is_not_a_token_is_refused_by_every_command() {
     let home = Home::new("bad-item");
     // Something other than this helper stored the item.
-    for stored in ["not a token", ""] {
+    fs::write(home.bin().join("item"), "v2").unwrap();
+    let (reply, _) = home.run("status", "", &closed());
+    assert_eq!(reply["state"], "signed_in");
+    for stored in ["not a token", "", "v2 ", "v1\n", "v2 1 "] {
         fs::write(home.bin().join("item"), stored).unwrap();
         for (command, input) in [
             ("status", ""),
@@ -1079,6 +1134,7 @@ fn a_sign_out_that_cannot_remove_the_cache_keeps_the_token() {
     // so Sign out can run again once the folder is fixed, and no cache is
     // left without its token to block the next token-set.
     let kept = |home: &Home, case: &str, key: &str| {
+        let original = fs::read(home.bin().join("item")).unwrap();
         let (reply, _) = home.run("token-clear", "", &closed());
         assert_eq!(reply["code"], "INTERNAL", "{case}: {reply}");
         assert!(
@@ -1089,8 +1145,8 @@ fn a_sign_out_that_cannot_remove_the_cache_keeps_the_token() {
             "{case}: {reply}"
         );
         assert_eq!(
-            fs::read_to_string(home.bin().join("item")).unwrap_or_default(),
-            TOKEN,
+            fs::read(home.bin().join("item")).unwrap(),
+            original,
             "{case}: the token went without its cache"
         );
         assert!(home.cache().exists(), "{case}: the cache went");
@@ -1201,6 +1257,7 @@ fn an_explicit_inbox_in_the_text_is_kept() {
 #[test]
 fn a_cache_from_before_labels_gets_one_full_sync() {
     let home = Home::signed_in("old-cache");
+    fs::write(home.bin().join("item"), TOKEN).unwrap();
     let dir = home.cache().parent().unwrap().to_path_buf();
     fs::create_dir_all(&dir).unwrap();
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
@@ -1215,7 +1272,9 @@ fn a_cache_from_before_labels_gets_one_full_sync() {
     full["labels"] = json!([{"id": "L1", "name": "Food", "color": "lime_green", "item_order": 1}]);
     let server = Server::start(
         vec![
+            ok(json!({"user":user()})),
             ok(full),
+            ok(json!({"user":user()})),
             ok(json!({"sync_token": "S2", "full_sync": false})),
         ],
         TOKEN,
@@ -1224,13 +1283,13 @@ fn a_cache_from_before_labels_gets_one_full_sync() {
     assert_eq!(first["labels"][0]["name"], "Food", "{first}");
     assert!(!ids(&first).contains(&"T0".to_string()));
     home.run("sync", "", &server.base);
-    let seen = server.seen();
-    assert_eq!(seen[0].field("sync_token").as_deref(), Some("*"));
-    assert_eq!(
-        seen[1].field("sync_token").as_deref(),
-        Some("S1"),
-        "only one full sync"
-    );
+    let item_cursors: Vec<_> = server
+        .seen()
+        .iter()
+        .filter(|request| request.requests_items())
+        .map(|request| request.field("sync_token"))
+        .collect();
+    assert_eq!(item_cursors, [Some("*".into()), Some("S1".into())]);
 }
 
 #[test]
@@ -1731,7 +1790,15 @@ fn a_replaced_raw_token_cannot_claim_the_previous_cache() {
     fs::write(home.bin().join("item"), OTHER).unwrap();
     let mut full = full_sync();
     full["user"] = other_user();
-    let server = Server::start(vec![ok(full)], OTHER);
+    let server = Server::start(
+        vec![
+            ok(json!({"user":other_user()})),
+            ok(json!({"user":other_user()})),
+            ok(full),
+            ok(json!({"user":other_user()})),
+        ],
+        OTHER,
+    );
     let status = home.run("status", "", &server.base).0;
     assert_eq!(status["state"], "signed_in");
     assert!(status["user"].is_null());
@@ -1740,12 +1807,22 @@ fn a_replaced_raw_token_cannot_claim_the_previous_cache() {
         home.run("apply", request, &server.base).0["code"],
         "ACCOUNT_CHANGED"
     );
-    assert!(server.seen().is_empty());
+    assert_eq!(server.seen().len(), 1);
+    assert_eq!(
+        server.seen()[0].field("resource_types").as_deref(),
+        Some(r#"["user"]"#)
+    );
+    assert!(server.seen()[0].field("commands").is_none());
     let (reply, _) = home.run("sync", "", &server.base);
     assert_eq!(reply["user"]["id"], "2");
-    assert_eq!(server.seen()[0].field("sync_token").as_deref(), Some("*"));
+    let seen = server.seen();
+    let item_request = seen
+        .iter()
+        .find(|request| request.requests_items())
+        .unwrap();
+    assert_eq!(item_request.field("sync_token").as_deref(), Some("*"));
     assert_eq!(
-        home.run("apply", request, &closed()).0["code"],
+        home.run("apply", request, &server.base).0["code"],
         "ACCOUNT_CHANGED"
     );
     for expected in [Value::Null, json!(42), json!(""), json!("../2")] {

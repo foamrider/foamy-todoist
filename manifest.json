@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "foamy.todoist",
   "name": "Foamy Todoist",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "author": "foamrider",
   "description": "Todoist in the Omarchy bar: today's tasks, the Inbox and what is coming up, with quick add and complete.",
   "kinds": [

@@ -843,7 +843,14 @@ QtObject {
       retryUntil = Math.max(retryUntil, Date.now() + wait)
     // A poll or status can discover the switch before Undo expires. Discard the
     // previous session before another job or editor can use a shared task ID.
-    const identifiesAccount = job.command === "sync" || (job.command === "status" && reply && reply.state === "signed_in")
+    // A raw token has no owner in offline status. Drop the previous session
+    // before statusDone schedules the sync that identifies its current owner.
+    const signedInStatus = job.command === "status" && ok && reply.state === "signed_in"
+    if (!stale && signedInStatus && !reply.user && accountId !== "") {
+      clearSession()
+      return statusDone(reply, ok, code)
+    }
+    const identifiesAccount = job.command === "sync" || signedInStatus
     if (!stale && reply && (reply.code === "ACCOUNT_CHANGED" || (ok && identifiesAccount && accountId !== "" && (!reply.user || reply.user.id !== accountId)))) {
       accountErrorCode = "ACCOUNT_CHANGED"
       accountError = FoamyI18n.t("The Todoist account changed. Retry to load the current account.")

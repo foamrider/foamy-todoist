@@ -112,7 +112,7 @@ impl SecretTool {
     pub fn get(&self) -> Result<Option<String>, Failure> {
         let output = SecretTool::run(self.command("lookup"))?;
         if output.success() {
-            return Ok(Some(output.stdout_lossy().trim().to_string()));
+            return Ok(Some(output.stdout_lossy()));
         }
         // A missing or broken keyring says why.
         if !silent_miss(&output) {
