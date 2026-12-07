@@ -35,6 +35,10 @@ impl Seen {
             (key == name).then(|| decode(value))
         })
     }
+    fn requests_items(&self) -> bool {
+        self.field("resource_types")
+            .is_some_and(|types| types.contains(r#""items""#))
+    }
 }
 
 fn decode(text: &str) -> String {
@@ -1279,13 +1283,13 @@ fn a_cache_from_before_labels_gets_one_full_sync() {
     assert_eq!(first["labels"][0]["name"], "Food", "{first}");
     assert!(!ids(&first).contains(&"T0".to_string()));
     home.run("sync", "", &server.base);
-    let seen = server.seen();
-    assert_eq!(seen[0].field("sync_token").as_deref(), Some("*"));
-    assert_eq!(
-        seen[3].field("sync_token").as_deref(),
-        Some("S1"),
-        "only one full sync"
-    );
+    let item_cursors: Vec<_> = server
+        .seen()
+        .iter()
+        .filter(|request| request.requests_items())
+        .map(|request| request.field("sync_token"))
+        .collect();
+    assert_eq!(item_cursors, [Some("*".into()), Some("S1".into())]);
 }
 
 #[test]
@@ -1811,7 +1815,12 @@ fn a_replaced_raw_token_cannot_claim_the_previous_cache() {
     assert!(server.seen()[0].field("commands").is_none());
     let (reply, _) = home.run("sync", "", &server.base);
     assert_eq!(reply["user"]["id"], "2");
-    assert_eq!(server.seen()[0].field("sync_token").as_deref(), Some("*"));
+    let seen = server.seen();
+    let item_request = seen
+        .iter()
+        .find(|request| request.requests_items())
+        .unwrap();
+    assert_eq!(item_request.field("sync_token").as_deref(), Some("*"));
     assert_eq!(
         home.run("apply", request, &server.base).0["code"],
         "ACCOUNT_CHANGED"

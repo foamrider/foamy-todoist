@@ -393,6 +393,7 @@ impl Client {
     /// Starts a request: the time it may take, its deadline set and
     /// `request_sent` cleared.
     fn start(&self) -> Result<Duration, Failure> {
+        self.sent.store(false, Ordering::SeqCst);
         if self.base.starts_with("https://") && !tls::cpu_supported() {
             return Err(Failure::coded("TLS_UNSUPPORTED", tls::UNSUPPORTED));
         }
@@ -402,7 +403,6 @@ impl Client {
             return Err(timed_out());
         }
         self.deadline.set(deadline);
-        self.sent.store(false, Ordering::SeqCst);
         Ok(left)
     }
 
@@ -586,6 +586,27 @@ mod tests {
             written
         });
         (format!("http://127.0.0.1:{port}"), thread)
+    }
+
+    #[test]
+    fn a_timeout_before_dispatch_does_not_inherit_the_previous_send() {
+        let (base, thread) = server(
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}",
+            0,
+            0,
+            Duration::ZERO,
+        );
+        let mut client = Client::new(base, TIMEOUT);
+        client.post("/sync", "t", Body::Json(&Value::Null)).unwrap();
+        thread.join().unwrap();
+        assert!(client.request_sent());
+
+        client.timeout = Duration::ZERO;
+        let failure = client
+            .post("/tasks/quick", "t", Body::Json(&Value::Null))
+            .unwrap_err();
+        assert_eq!(failure.code, "TIMEOUT");
+        assert!(!client.request_sent(), "task creation was never dispatched");
     }
 
     #[test]
