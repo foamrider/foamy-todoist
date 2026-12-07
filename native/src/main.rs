@@ -26,8 +26,9 @@
 //!   state lock, `apply`, `add` and `task` require a matching owner in the
 //!   keyring before sending any request. Missing or malformed IDs are
 //!   `INVALID_ARGUMENT`. An unverified or different owner is `ACCOUNT_CHANGED`.
-//!   The keyring item contains `v1`, the verified user ID and the token on
-//!   separate lines. A legacy raw token stays signed in. Its next sync reads
+//!   The keyring item contains `v2`, the verified user ID and the token on
+//!   one space-separated line. Reading a valid multiline v1 item upgrades it
+//!   under the same lock. A legacy raw token stays signed in. Its next sync reads
 //!   in full without using the old cache, then stores the verified pair.
 //!   Until then, status omits the cached user and task requests are refused.
 //! - `token-set` reads at most 4 KiB; the token is 1–256 printable ASCII

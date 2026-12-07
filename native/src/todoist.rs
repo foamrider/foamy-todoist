@@ -195,12 +195,20 @@ impl Credential {
                 account: None,
             });
         }
-        let (account, token) = secret
-            .strip_prefix("v2 ")
-            .and_then(|pair| pair.split_once(' '))
-            .or_else(|| secret.strip_prefix("v1\n")?.split_once('\n'))
-            .filter(|(account, token)| model::valid_id(account) && valid_token(token))
-            .ok_or_else(invalid_token)?;
+        let legacy = secret.strip_prefix("v1\n");
+        let (account, token) = match legacy {
+            Some(pair) => pair.split_once('\n'),
+            None => secret
+                .strip_prefix("v2 ")
+                .and_then(|pair| pair.split_once(' ')),
+        }
+        .filter(|(account, token)| model::valid_id(account) && valid_token(token))
+        .ok_or_else(invalid_token)?;
+        // All callers hold the state lock. Upgrade while the old daemon can
+        // still read the multiline item, before a restart loses access to it.
+        if legacy.is_some() {
+            Self::store(vault, account, token)?;
+        }
         Ok(Self {
             token: token.to_string(),
             account: Some(account.to_string()),

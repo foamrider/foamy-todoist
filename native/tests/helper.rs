@@ -326,9 +326,17 @@ fn token_set_verifies_stores_and_never_leaks() {
 #[test]
 fn previous_multiline_credential_preserves_its_verified_account() {
     let home = Home::new("previous-credential");
-    fs::write(home.bin().join("item"), format!("v1\n123\n{TOKEN}")).unwrap();
+    let item = home.bin().join("item");
+    fs::write(&item, format!("v1\n1\n{TOKEN}")).unwrap();
     let (reply, _) = home.run("status", "", &closed());
-    assert_eq!(reply["user"]["id"], "123");
+    assert_eq!(reply["user"]["id"], "1");
+    assert!(
+        !fs::read(&item).unwrap().contains(&b'\n'),
+        "upgrade left a multiline credential in the keyring"
+    );
+    let server = Server::start(vec![ok(full_sync())], TOKEN);
+    let (reply, _) = home.run("sync", "", &server.base);
+    assert_eq!(reply["user"]["id"], "1");
 }
 
 #[test]
@@ -852,7 +860,10 @@ fn signed_out_and_locked_keyrings() {
 fn a_stored_value_that_is_not_a_token_is_refused_by_every_command() {
     let home = Home::new("bad-item");
     // Something other than this helper stored the item.
-    for stored in ["not a token", ""] {
+    fs::write(home.bin().join("item"), "v2").unwrap();
+    let (reply, _) = home.run("status", "", &closed());
+    assert_eq!(reply["state"], "signed_in");
+    for stored in ["not a token", "", "v2 ", "v1\n", "v2 1 "] {
         fs::write(home.bin().join("item"), stored).unwrap();
         for (command, input) in [
             ("status", ""),
