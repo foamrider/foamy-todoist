@@ -179,8 +179,24 @@ pub fn valid_token(token: &str) -> bool {
     (1..=256).contains(&token.len()) && token.bytes().all(|b| (0x21..=0x7e).contains(&b))
 }
 
-/// A raw token predates account binding. Only a full read can establish its
-/// owner. Store the verified pair as one secret, so replacement is atomic.
+fn verified_user(client: &Client, token: &str) -> Result<Value, Failure> {
+    let fields = [
+        ("sync_token", "*".to_string()),
+        ("resource_types", r#"["user"]"#.to_string()),
+    ];
+    let reply = client.post("/sync", token, Body::Form(&fields))?;
+    if reply.status != 200 {
+        return Err(refused(&reply));
+    }
+    reply
+        .body
+        .get("user")
+        .and_then(model::normalize_user)
+        .ok_or_else(unexpected)
+}
+
+/// Explicit sign-in stores the verified owner and token in one keyring item.
+/// A legacy raw token establishes its owner from a Todoist response.
 struct Credential {
     token: String,
     account: Option<String>,
@@ -195,20 +211,12 @@ impl Credential {
                 account: None,
             });
         }
-        let legacy = secret.strip_prefix("v1\n");
-        let (account, token) = match legacy {
-            Some(pair) => pair.split_once('\n'),
-            None => secret
-                .strip_prefix("v2 ")
-                .and_then(|pair| pair.split_once(' ')),
-        }
-        .filter(|(account, token)| model::valid_id(account) && valid_token(token))
-        .ok_or_else(invalid_token)?;
-        // All callers hold the state lock. Upgrade while the old daemon can
-        // still read the multiline item, before a restart loses access to it.
-        if legacy.is_some() {
-            Self::store(vault, account, token)?;
-        }
+        let (account, token) = secret
+            .strip_prefix("v2 ")
+            .and_then(|pair| pair.split_once(' '))
+            .or_else(|| secret.strip_prefix("v1\n")?.split_once('\n'))
+            .filter(|(account, token)| model::valid_id(account) && valid_token(token))
+            .ok_or_else(invalid_token)?;
         Ok(Self {
             token: token.to_string(),
             account: Some(account.to_string()),
@@ -233,13 +241,28 @@ impl Credential {
         state
     }
 
-    fn for_request(vault: &SecretTool, request: &Map<String, Value>) -> Result<Self, Failure> {
-        let credential = Self::read(vault)?;
+    // Raw tokens predate account binding. Verify their owner with Todoist
+    // before using an account cache or sending an account-specific request.
+    fn verify_owner(&mut self, client: &Client) -> Result<(), Failure> {
+        if self.account.is_none() {
+            let user = verified_user(client, &self.token)?;
+            self.account = Some(user["id"].as_str().ok_or_else(unexpected)?.to_owned());
+        }
+        Ok(())
+    }
+
+    fn for_request(
+        vault: &SecretTool,
+        client: &Client,
+        request: &Map<String, Value>,
+    ) -> Result<Self, Failure> {
+        let mut credential = Self::read(vault)?;
         let expected = request
             .get("expected_account")
             .and_then(Value::as_str)
             .filter(|id| model::valid_id(id))
             .ok_or_else(|| invalid("Refresh Todoist before changing tasks."))?;
+        credential.verify_owner(client)?;
         if credential.account.as_deref() != Some(expected) {
             return Err(Failure::coded(
                 "ACCOUNT_CHANGED",
@@ -429,19 +452,7 @@ impl Context {
         // it is, the reply is signed_in (a cache that can't be written
         // after that is a warning).
         let path = cache_file()?;
-        let fields = [
-            ("sync_token", "*".to_string()),
-            ("resource_types", r#"["user"]"#.to_string()),
-        ];
-        let reply = client.post("/sync", token, Body::Form(&fields))?;
-        if reply.status != 200 {
-            return Err(refused(&reply));
-        }
-        let user = reply
-            .body
-            .get("user")
-            .and_then(model::normalize_user)
-            .ok_or_else(unexpected)?;
+        let user = verified_user(&client, token)?;
         // Another account's tasks never show under this one: the old cache
         // goes before the token is stored, so a cache that can't be removed
         // leaves the previous token and its cache together.
@@ -475,17 +486,18 @@ impl Context {
     pub fn sync(&self, request: &Map<String, Value>) -> Result<Value, Failure> {
         let client = Context::client()?;
         let _lock = self.lock()?;
-        let credential = Credential::read(&self.vault)?;
+        let mut credential = Credential::read(&self.vault)?;
         let path = cache_file()?;
+        let full = request.get("full").and_then(Value::as_bool) == Some(true);
+        if credential.account.is_none() && !full && path.is_file() {
+            credential.verify_owner(&client)?;
+        }
         let mut state = credential.state(&path);
-        if request.get("full").and_then(Value::as_bool) == Some(true) {
+        if full {
             state.reset();
         }
         exchange(&client, &credential, &mut state, &[])?;
-        let owner = state.account().ok_or_else(unexpected)?;
-        if credential.account.is_none() {
-            Credential::store(&self.vault, owner, &credential.token)?;
-        }
+        state.account().ok_or_else(unexpected)?;
         save(&path, &state)?;
         Ok(reply(&state))
     }
@@ -494,7 +506,7 @@ impl Context {
         let changes = parse_changes(request)?;
         let client = Context::client()?;
         let _lock = self.lock()?;
-        let credential = Credential::for_request(&self.vault, request)?;
+        let credential = Credential::for_request(&self.vault, &client, request)?;
         let path = cache_file()?;
         let mut state = credential.state(&path);
         // Each change is one or two Sync commands (an update and a move);
@@ -541,7 +553,7 @@ impl Context {
         let add = parse_add(request)?;
         let client = Context::client()?;
         let _lock = self.lock()?;
-        let credential = Credential::for_request(&self.vault, request)?;
+        let credential = Credential::for_request(&self.vault, &client, request)?;
         let path = cache_file()?;
         let mut state = credential.state(&path);
         // A queued add may outlive its project. Check the latest local snapshot
@@ -671,7 +683,7 @@ impl Context {
         let client = Context::client()?.with_max_bytes(MAX_TASK_REPLY);
         let token = {
             let _lock = self.lock()?;
-            Credential::for_request(&self.vault, request)?.token
+            Credential::for_request(&self.vault, &client, request)?.token
         };
         // The id is letters, digits, `_` and `-` only: safe in the path.
         let reply = client.get(&format!("/tasks/{id}"), &token)?;

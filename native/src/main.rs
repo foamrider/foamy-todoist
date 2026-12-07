@@ -23,14 +23,14 @@
 //!   supplies only the ID, and a legacy credential supplies no user.
 //!   A stored value that isn't a token is `INVALID_TOKEN`, as in `sync`.
 //! - `expected_account` is the verified `user.id` from status or sync. Under the
-//!   state lock, `apply`, `add` and `task` require a matching owner in the
-//!   keyring before sending any request. Missing or malformed IDs are
-//!   `INVALID_ARGUMENT`. An unverified or different owner is `ACCOUNT_CHANGED`.
-//!   The keyring item contains `v2`, the verified user ID and the token on
-//!   one space-separated line. Reading a valid multiline v1 item upgrades it
-//!   under the same lock. A legacy raw token stays signed in. Its next sync reads
-//!   in full without using the old cache, then stores the verified pair.
-//!   Until then, status omits the cached user and task requests are refused.
+//!   state lock, `apply`, `add` and `task` verify the account before sending
+//!   a task request. Missing or malformed IDs are
+//!   `INVALID_ARGUMENT`. A different owner is `ACCOUNT_CHANGED`.
+//!   Explicit sign-in writes `v2 <user ID> <token>` on one line. Reads also
+//!   accept multiline v1 items. For older raw tokens, online operations verify
+//!   the owner with Todoist before using cached data or acting on an account.
+//!   Offline status omits the user for a raw token. Only explicit sign-in and
+//!   sign-out change the keyring.
 //! - `token-set` reads at most 4 KiB; the token is 1–256 printable ASCII
 //!   characters without whitespace. The cache directory is checked first,
 //!   then the token with a Sync request for the user (401/403:
