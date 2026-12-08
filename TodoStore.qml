@@ -109,9 +109,8 @@ QtObject {
   //   "move"         moved to `day` ("" for no date), still undoable
   //   "sending"      the completion was sent: hidden until the reply says
   //   "moveSent"     the move was sent: shown at `day` until the reply
-  //   "unconfirmed"  the completion's apply call failed as a whole (no
-  //                  reply, a timeout, the network): Todoist may have done
-  //                  it (a recurring task may have moved on). It shows, but
+  //   "unconfirmed"  the apply call had no conclusive answer: Todoist may
+  //                  have completed the task or changed its date. It shows, but
   //                  can't be completed or moved again until a fresh
   //                  snapshot says what happened.
   // Completing a moved task drops its move; nothing else changes a task's
@@ -674,6 +673,8 @@ QtObject {
       drop(job, FoamyI18n.t("Refresh Todoist before changing tasks."))
       return false
     }
+    if (refuseUnconfirmedEdit(job))
+      return false
     if (command === "sync" && busy && !job.extra.soon)
       return false
     if (queue.length >= maxQueue && command !== "token-clear") {
@@ -694,6 +695,9 @@ QtObject {
         drop(job, "")
         continue
       }
+      // An earlier apply may have lost its reply while this edit waited.
+      if (refuseUnconfirmedEdit(job))
+        continue
       // While Todoist asks to wait, nothing that calls it starts: a sync
       // is dropped, an add or a change ends at once as failed.
       if (Date.now() < retryUntil && (job.command === "sync" || job.command === "add" || job.command === "apply" || job.command === "task")) {
@@ -703,6 +707,12 @@ QtObject {
       start(job)
       return
     }
+  }
+  function refuseUnconfirmedEdit(job) {
+    if (!job.extra.update || operationState(job.extra.update) !== "unconfirmed")
+      return false
+    drop(job, FoamyI18n.t("Checking with Todoist…"))
+    return true
   }
   function rateLimitText() {
     return FoamyI18n.t("Todoist is limiting requests. Try again in %1 seconds.", [FoamyI18n.number(Math.max(1, Math.ceil((retryUntil - Date.now()) / 1000)))])
@@ -719,13 +729,13 @@ QtObject {
       })
     }
     if (job.extra.closing) {
-      release(job.extra.closing)
+      settleOperations(job.extra.closing, "sending", null)
       if (message !== "")
         error = message
     }
     // Moves that never ran: the tasks stay where they were, the line says why.
     if (job.extra.moving) {
-      movingDone(job.extra.moving)
+      settleOperations(job.extra.moving, "moveSent", null)
       noteMoveErrors(job.extra.moving, message)
       if (message !== "")
         error = message
@@ -821,7 +831,7 @@ QtObject {
       waiting.forEach(function (queued) {
         store.drop(queued, store.accountError)
       })
-      // What was sent may have happened: unconfirmed completions stay.
+      // What was sent may have happened: unconfirmed changes stay.
       endOperations(["struck", "move", "sending", "moveSent"])
       moveErrors = Model.dict()
       undoWindow.stop()
@@ -866,10 +876,6 @@ QtObject {
       return tokenDone(job, reply, ok, code)
     if (job.command === "task")
       return stale ? undefined : describeDone(job, reply, ok, code)
-    if (job.extra.closing)
-      closingDone(job.extra.closing, ok, stale || (!ok && !!reply && reply.code === "SIGNED_OUT"))
-    if (job.extra.moving)
-      movingDone(job.extra.moving)
     if (stale) {
       if (job.command === "add")
         addFinished(job.extra.request, false, "", "")
@@ -885,11 +891,21 @@ QtObject {
         saveDone(job, false, "")
       return
     }
-    // A failed add is reported under the add field, a failed save under
-    // its field, not as a sync error.
-    if (ok)
+    if (job.extra.closing || job.extra.moving) {
+      // These failures happen before dispatch or explicitly refuse the request.
+      // A timeout, a lost response or an unreadable response may follow a write.
+      const refused = reply && ["INVALID_ARGUMENT", "INVALID_TOKEN", "KEYRING_UNAVAILABLE", "KEYRING_LOCKED", "LOCK_UNAVAILABLE", "BUSY", "TLS_UNSUPPORTED", "RATE_LIMITED"].indexOf(reply.code) >= 0
+      const nextState = !ok && code !== -1 && !refused ? {
+        state: "unconfirmed"
+      } : null
+      settleOperations(job.extra.closing || [], "sending", nextState)
+      settleOperations(job.extra.moving || [], "moveSent", nextState)
+    }
+    if (Model.freshSnapshot(reply))
       receive(reply)
-    else if (job.command !== "add" && !job.extra.update)
+    else if (ok && job.command === "add")
+      snapshot = Model.withAddedTask(snapshot, model.projects, reply)
+    else if (!ok && job.command !== "add" && !job.extra.update)
       failed(reply, code)
     // What the failed completions and moves did is learned from a
     // snapshot, now.
@@ -966,24 +982,6 @@ QtObject {
       sync()
   }
 
-  // Sent completions stop sending. With a reply, the snapshot says
-  // whether each is gone, and a rejected one is back with the error line
-  // (reportResults). Without one, they are unconfirmed until a fresh
-  // snapshot.
-  function closingDone(ids, ok, stale) {
-    settleOperations(ids, "sending", ok || stale ? null : {
-      state: "unconfirmed"
-    })
-  }
-  // Sent moves stop showing: the reply's snapshot has their new dates, or
-  // the error line says why they didn't happen.
-  function movingDone(ids) {
-    settleOperations(ids, "moveSent", null)
-  }
-  // Completions that were never sent: the tasks are back in the list.
-  function release(ids) {
-    settleOperations(ids, "sending", null)
-  }
   function reportResults(results) {
     for (const id in results) {
       const result = results[id]
@@ -1000,14 +998,8 @@ QtObject {
     // caught up: the counts it brings are for the date on the clock now.
     updateToday()
     snapshot = reply
-    // Only a fresh read confirms what unanswered completions did, and only
-    // it ends a wait Todoist asked for (a stale add reply may carry one).
-    var fresh = Model.freshSnapshot(reply)
-    if (fresh)
-      endOperations(["unconfirmed"])
-    // A fresh read says where every task is: an old move's reason goes.
-    if (fresh)
-      moveErrors = Model.dict()
+    endOperations(["unconfirmed"])
+    moveErrors = Model.dict()
     var at = Date.parse(reply.synced_at)
     syncedAt = isNaN(at) ? Date.now() : at
     if (reply.user)
@@ -1015,8 +1007,7 @@ QtObject {
     error = ""
     errorCode = ""
     failures = 0
-    if (fresh)
-      retryUntil = 0
+    retryUntil = 0
     // A late reply must not start the poll again once no bar is left.
     if (polling)
       poll.restart()

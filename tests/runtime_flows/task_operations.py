@@ -3,6 +3,7 @@
 MEMBERS = r"""
   // The apply calls made before the operations scene's snapshots.
   property int applyCalls: 0
+  property double lastFresh: 0
   property int lateAdd: -1
   property int afterAdd: -1
   readonly property string truncatedText: "Showing part of your tasks: the account has more than this panel keeps"
@@ -20,8 +21,8 @@ GATES = r"""
     case 119: return [function() { var v = one.popup.bodyItem; return one.size === "wide" && one.opened && v && v.active && v.size === "wide" && v.rows.length > 0; }, 40000, "Wide again, for the moves' edges"];
     case 120: return [function() { return !Model.has(store.movesSent, "t1") && shell.calls("sync").length > shell.callsBefore; }, 15000, "the failed move settled, a sync after it"];
     case 121: return [function() { return !store.busy && store.loaded; }, 15000, "the held sync answered"];
-    case 122: return [function() { return shell.held("sync") && Object.keys(store.unconfirmed).length === 101 && !Model.has(store.movesSent, "t2"); }, 15000, "both apply calls failed, the sync after them held"];
-    case 123: return [function() { return !store.busy && store.snapshot.stale === true; }, 15000, "the stale snapshot"];
+    case 122: return [function() { return shell.held("sync"); }, 15000, "both apply calls failed, the sync after them held"];
+    case 123: return [function() { return !store.busy && !store.addPending; }, 15000, "the failed sync and acknowledged Quick Add"];
     case 124: return [function() { return !store.busy && shell.calls("sync").length > shell.callsBefore; }, 15000, "the fresh snapshot"];
     case 125: return [function() { return shell.held("sync"); }, 15000, "the sync that will find no helper, held"];
     case 126: return [function() { return store.account === "unavailable"; }, 15000, "the helper unavailable"];
@@ -231,8 +232,9 @@ STEPS = r"""
       store.moveAll(["t2", "t6"], shell.today);
       var movedSent = store.move("t2", shell.today) || store.move("t6", shell.today);
       if (!check(!movedSent && shell.operationSnapshot() === sentOps && store.queue.length + (store.current ? 1 : 0) === jobsBefore && !store.undoWindow.running, "a sent task takes no command (" + shell.operationSnapshot() + ")")) return;
-      // Both calls fail as a whole (no reply): the completions may have
-      // happened, the move did not. The sync after them is held.
+      // A typed date behind the move must also wait for a known date.
+      store.saveTask("t2", { due_string: "friday" });
+      // Neither apply call answers. Hold the read that will establish the dates.
       shell.put("exit-apply", "1");
       shell.hold("sync");
       shell.release("apply");
@@ -241,34 +243,37 @@ STEPS = r"""
       var applied = shell.calls("apply").slice(shell.callsBefore).map(function(line) { return JSON.parse(line.slice("apply ".length)).commands; });
       var tomorrowSent = Model.addDays(shell.today, 1);
       if (!check(applied.length === 2 && applied[0].length === 100 && applied[0].every(function(c) { return c.op === "close"; }) && applied[0][0].id === "109" && applied[0][1].id === "t6" && applied[0].slice(2).every(function(c, i) { return c.id === String(99 - i); }) && JSON.stringify(applied[1]) === JSON.stringify([{ op: "close", id: "1" }, { op: "due", id: "t2", date: tomorrowSent }, { op: "due", id: "__proto__", date: tomorrowSent }]), "two calls: the completions in the order they were made, then the moves (" + JSON.stringify(applied.map(function(a) { return [a.length, a[0].id, a.length > 1 ? a[1].id : ""]; })) + ")")) return;
-      if (!check(Object.keys(store.unconfirmed).length === 101 && store.unconfirmed.t6 === true && store.operations.size === 101 && !store.operations.has("t2") && store.moveErrors.t2 === "The Todoist helper failed." && store.moveErrors["__proto__"] === store.moveErrors.t2, "the completions unconfirmed, the move back with its reason (" + JSON.stringify([store.operations.size, store.operations.get("t2"), store.moveErrors]) + ")")) return;
-      // Unconfirmed: nothing completes or moves it again, nothing is sent.
+      if (!check(store.unconfirmed.t6 && store.unconfirmed.t2 && store.unconfirmed["__proto__"] && Object.keys(store.unconfirmed).length === 103 && store.moveErrors.t2 === "The Todoist helper failed." && store.moveErrors["__proto__"] === store.moveErrors.t2, "the unanswered moves and completions wait for confirmation")) return;
       var unconfirmedOps = shell.operationSnapshot();
-      store.complete("t6");
+      store.saveTask("t2", { due_string: "monday" });
+      store.complete("t2");
       store.toggleComplete("t6");
-      store.moveAll(["t6"], tomorrowSent);
-      if (!check(store.move("t6", tomorrowSent) === false && shell.operationSnapshot() === unconfirmedOps && store.queue.length === 0, "an unconfirmed task takes no command")) return;
-      // The failed move's task is free again: a new move waits in its undo
-      // window (held there while this scene looks at the snapshots).
+      store.moveAll(["t2", "t6"], tomorrowSent);
+      if (!check(!store.move("t2", tomorrowSent) && shell.operationSnapshot() === unconfirmedOps && store.queue.length === 0, "an unanswered move cannot be sent or completed again")) return;
       store.holdUndo(shell, true);
-      if (!check(store.move("t2", tomorrowSent) && store.moves.t2 === tomorrowSent && !Model.has(store.moveErrors, "t2"), "the failed move's task moves again")) return;
-      // Todoist can't be read: the helper answers from its cache (stale).
-      shell.put("exit-apply", "");
+      store.move("t4", tomorrowSent);
       shell.applyCalls = shell.calls("apply").length;
-      shell.put("reply-sync.json", JSON.stringify(Object.assign(shell.snapshot(), { stale: true })));
+      shell.lastFresh = store.syncedAt;
+      shell.put("exit-apply", "");
+      shell.put("reply-sync.json", JSON.stringify({ ok: false, code: "NETWORK", error: "Can't reach Todoist. Check your connection." }));
+      // Without its disk cache, the helper can acknowledge creation but have
+      // no listable tasks or timestamp when the follow-up sync fails.
+      shell.put("reply-add.json", JSON.stringify({ ok: true, added: "new", stale: true, tasks: [], projects: [], user: store.user, synced_at: null, warning_code: "NETWORK", warning: "Can't reach Todoist. Check your connection." }));
+      store.addDraft = "Private task";
+      if (!check(store.addFromField(store.addDraft, "", ""), "Quick Add queued behind the held sync")) return;
       shell.release("sync");
       break;
     case 123:
-      // A stale snapshot confirms nothing: still unconfirmed, nothing sent again.
-      if (!check(Object.keys(store.unconfirmed).length === 101 && store.unconfirmed.t6 === true && store.moves.t2 === Model.addDays(shell.today, 1) && shell.calls("apply").length === shell.applyCalls, "a stale snapshot: still unconfirmed, the waiting move kept, nothing resent (" + JSON.stringify([Object.keys(store.unconfirmed).length, store.moves]) + ")")) return;
-      // A fresh one says what happened: t6 was completed.
+      if (!check(store.addDraft === "" && store.addErrorKind === "added" && store.addError === "Can't reach Todoist. Check your connection.", "creation is acknowledged once with its follow-up warning")) return;
+      if (!check(store.model.byId.t2 && store.model.byId.t6 && store.model.projects.home && store.syncedAt === shell.lastFresh, "stale Quick Add preserves the task list and last refresh time")) return;
+      if (!check(store.unconfirmed.t2 && store.unconfirmed.t6 && !store.canMove("t2") && shell.calls("apply").length === shell.applyCalls, "failed and stale reads keep the moves locked without resending them")) return;
       shell.callsBefore = shell.calls("sync").length;
-      shell.put("reply-sync.json", JSON.stringify(shell.snapshot(["t6"])));
+      shell.put("reply-sync.json", JSON.stringify(shell.snapshotWith({ t2: { due: Fixtures.due(Model.addDays(shell.today, 1)) } }, ["t6"])));
       store.sync();
       break;
     case 124:
-      if (!check(shell.operationSnapshot() === JSON.stringify({ t2: { state: "move", day: Model.addDays(shell.today, 1) } }) && !store.model.byId.t6 && store.canMove("t2") && shell.calls("apply").length === shell.applyCalls, "a fresh snapshot ends the unconfirmed completions only (" + shell.operationSnapshot() + ")")) return;
-      store.undo("t2");
+      if (!check(store.canMove("t2") && store.model.byId.t2.due.day === Model.addDays(shell.today, 1) && !store.model.byId.t6 && !Model.has(store.moveErrors, "t2") && Object.keys(store.unconfirmed).length === 0 && store.moves.t4 === Model.addDays(shell.today, 1) && shell.calls("apply").length === shell.applyCalls, "fresh dates unlock the tasks while the unrelated undoable move stays pending")) return;
+      store.undo("t4");
       store.holdUndo(shell, false);
       if (!check(store.operations.size === 0 && !store.undoWindow.running, "nothing under way")) return;
       store.snapshot = shell.snapshot();
