@@ -106,11 +106,28 @@ ShellRoot {
                      "removed project refused before enqueue and kept draft")) return;
           view.setView("inbox");
           view.submit(false);
-          until(function() { return !store.busy && view.field.text === ""; }, "recovered in chosen Inbox", function() {
-            view.setView("project", "shared");
-            switchAccount();
-          });
+          until(function() { return !store.busy && view.field.text === ""; }, "recovered in chosen Inbox", staleAdd);
         });
+      });
+    });
+  }
+  function staleAdd() {
+    const before = store.model.tasks.map(task => task.id);
+    const lastRefresh = store.syncedAt;
+    if (!check(before.length >= 2 && !!store.model.byId.created, "preexisting tasks loaded")) return;
+    store.move("older", "2027-03-11");
+    store.flushCompletions();
+    until(function() { return !store.busy && store.unconfirmed.older; }, "unanswered move needs a fresh date", function() {
+      send("A confirmed task");
+      until(function() { return !store.busy && !store.addPending; }, "stale add settled", function() {
+        if (!check(store.addErrorKind === "added" && !!store.addError && view.field.text === "", "creation acknowledged with warning")) return;
+        const ids = store.model.tasks.map(task => task.id);
+        if (!check(JSON.stringify(ids) === JSON.stringify(before.concat(["ack"])) &&
+                   store.model.byId.ack.content === "A confirmed task" && store.syncedAt === lastRefresh,
+                   "confirmed row appended once, previous order and refresh time preserved")) return;
+        if (!check(store.unconfirmed.older && !store.canMove("older"), "acknowledged add kept the earlier move unconfirmed")) return;
+        view.setView("project", "shared");
+        switchAccount();
       });
     });
   }
@@ -162,6 +179,7 @@ class Todoist:
         self.created = []
         self.moves = []
         self.full_reads = []
+        self.fail_refresh = False
 
     def __call__(self, environ, start_response):
         owner = self.tokens[environ["HTTP_AUTHORIZATION"].removeprefix("Bearer ")]
@@ -170,7 +188,8 @@ class Todoist:
         if environ["PATH_INFO"] == "/tasks/quick":
             text = json.loads(body)["text"]
             self.created.append((owner, text))
-            self.tasks[owner] = {"id": "created", "content": text, "project_id": "inbox"}
+            task_id = "ack" if text == "A confirmed task" else "created"
+            self.tasks[owner] = {"id": task_id, "content": text, "project_id": "inbox"}
             reply = self.tasks[owner]
         else:
             assert environ["PATH_INFO"] == "/sync"
@@ -178,7 +197,9 @@ class Todoist:
             commands = json.loads(fields.get("commands", ["[]"])[0])
             if fields["sync_token"] == ["*"] and "items" in json.loads(fields["resource_types"][0]):
                 self.full_reads.append((owner, commands))
-            if owner == "A" and self.mode != "project":
+            if any(cmd["type"] == "item_update" and cmd["args"]["id"] == "older" for cmd in commands):
+                self.fail_refresh = True
+            if owner == "A" and (self.mode != "project" or self.fail_refresh):
                 status, reply = "503 Unavailable", {}
             else:
                 reply = self.snapshot(owner, commands)
@@ -193,6 +214,9 @@ class Todoist:
                 self.tasks[owner]["project_id"] = project_id
         # A later refresh removes the selected project after the first add finished.
         removed = owner in self.tasks and not commands
+        items = [self.tasks[owner]] if owner in self.tasks else []
+        if self.mode == "project" and owner == "A":
+            items.append({"id": "older", "content": "An existing task", "project_id": "inbox"})
         return {
             "user": {"id": owner, "inbox_project_id": "inbox"},
             "sync_token": owner + "-sync",
@@ -201,7 +225,7 @@ class Todoist:
                 {"id": "work", "name": "Work", "is_deleted": removed},
                 {"id": "shared", "name": "Shared " + owner},
             ],
-            "items": [self.tasks[owner]] if owner in self.tasks else [],
+            "items": items,
             "sync_status": {cmd["uuid"]: "ok" for cmd in commands},
         }
 
@@ -229,7 +253,9 @@ def exercise(mode, width):
         finally:
             server.shutdown()
             thread.join()
-    expected = [("A", "A project task"), ("A", "A retained draft")] if mode == "project" else []
+    expected = (
+        [("A", "A project task"), ("A", "A retained draft"), ("A", "A confirmed task")] if mode == "project" else []
+    )
     assert todoist.created == [*expected, ("B", "B ordinary task")], todoist.created
     assert todoist.moves == ([("A", "work")] if mode == "project" else []), todoist.moves
     assert ("A", []) in todoist.full_reads, "startup did not attempt a read-only full sync"

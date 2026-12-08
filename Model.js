@@ -1704,6 +1704,26 @@ function freshSnapshot(reply) {
   return !!reply && reply.ok === true && reply.stale !== true
 }
 
+// Quick Add confirmed this one task. Its failed follow-up can supply older
+// siblings and metadata from disk, so keep everything else from the panel.
+function withAddedTask(snapshot, projects, reply) {
+  if (!snapshot || !Array.isArray(snapshot.tasks) || !snapshot.user || !reply.user || reply.user.id !== snapshot.user.id || !validId(reply.added) || !Array.isArray(reply.tasks))
+    return snapshot
+  var added = reply.tasks.find(function (task) { return task && task.id === reply.added })
+  if (!added || typeof added.content !== "string" || !validId(added.project_id) || !has(projects, added.project_id))
+    return snapshot
+  var at = snapshot.tasks.findIndex(function (task) { return task && task.id === added.id })
+  // Keep the same 20,000 open-task bound as full reads from the helper.
+  if (at < 0 && snapshot.tasks.length >= 20000)
+    return snapshot.truncated ? snapshot : Object.assign({}, snapshot, { truncated: true })
+  var tasks = snapshot.tasks.slice()
+  if (at < 0)
+    tasks.push(added)
+  else
+    tasks[at] = added
+  return Object.assign({}, snapshot, { tasks: tasks })
+}
+
 // Publish the row and editor lookups together. Each open panel rebuilds
 // its list once when a batch changes several kinds of operation.
 function operationViews(operations) {
@@ -1731,7 +1751,7 @@ if (typeof module !== "undefined")
     WEB, webUrl, validId, validDate, colorRole, priorityRole, ringLook, RING_HOVER, RING_DONE, dayKey, addDays, daysBetween, dueOf, dayKind, plainText,
     has, othersTask, index, treeOrder, counts, rows, railProjects, parseReply, messageParts, backoffSeconds, msToMidnight,
     TRUNCATED_TEXT, EMPTY_TEXTS, emptyText, suggestions, applySuggestion, suggestionTyped, typedAfter, weekDayHeading,
-    upcomingGroup, upcomingHeading, trailingDay, UPCOMING_KEYS, detailDate, DETAIL_KEYS, openArgv, DEFAULT_RETRY_SECONDS, retryDelayMs, freshSnapshot, operationViews,
+    upcomingGroup, upcomingHeading, trailingDay, UPCOMING_KEYS, detailDate, DETAIL_KEYS, openArgv, DEFAULT_RETRY_SECONDS, retryDelayMs, freshSnapshot, withAddedTask, operationViews,
     MAX_TEXT, quickAddTokens, quickAddRuns, PLACEHOLDER_KEYS, addPlaceholder, dueWords, dayWords, dayRole, weekColumns, shiftedDay, capitalized, dayDate,
     weekEndOf, searchWords, matchRuns, movedDue, movedDate, FOLD_BEFORE, FOLD_FROM, BLOCK_MINUTES, timelineRows, timelineAt, MAX_LANES, WHEN_KEYS, todayOverview, listOverview, upcomingOverview, overview, AHEAD_KEYS, aheadText
   }
