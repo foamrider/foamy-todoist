@@ -321,6 +321,7 @@ function labelList(personal, tasks) {
 // ---- autocomplete in the add field ---------------------------------------------
 
 var MAX_SUGGESTIONS = 6
+var QUICK_ADD_TRIGGERS = { "#": "project", "@": "label", "/": "section", "+": "assignee" }
 
 // Whether text[at] is whitespace that ends a Quick Add word: a space
 // escaped as `\ ` belongs to the word (`#My\ Project` is one name).
@@ -341,7 +342,7 @@ function suggestions(model, text, caret) {
   while (start > 0 && !breaksWord(text, start - 1))
     start--
   var trigger = text.charAt(start)
-  var kind = { "#": "project", "@": "label", "/": "section", "+": "assignee" }[trigger]
+  var kind = QUICK_ADD_TRIGGERS[trigger]
   if (!kind)
     return null
   var end = caret
@@ -467,6 +468,15 @@ function descriptionStart(text) {
   return found ? found.index + found[1].length : -1
 }
 
+function quickAddWordKind(word, projectSeen) {
+  if (word.length < 2) return ""
+  var first = word.charAt(0)
+  if (first === "+" && !projectSeen) return ""
+  if (first === "!") return "reminder"
+  if (/^p[1-3]$/.test(word)) return "priority"
+  return QUICK_ADD_TRIGGERS[first] || ""
+}
+
 // The Quick Add tokens in `text`, in order: {kind, start, end}. Kinds:
 // project (#name), section (/name), label (@name), assignee (+name, only
 // after a #project), priority (p1–p3; p4 is the default and stays plain),
@@ -498,15 +508,12 @@ function quickAddTokens(text) {
         i = close + 1
         continue
       }
-    } else if (word.length > 1 && (first === "#" || first === "/" || first === "@" || (first === "+" && projectSeen))) {
-      var kind = { "#": "project", "/": "section", "@": "label", "+": "assignee" }[first]
-      out.push({ kind: kind, start: i, end: end })
-      if (kind === "project")
-        projectSeen = true
-    } else if (/^p[1-3]$/.test(word)) {
-      out.push({ kind: "priority", start: i, end: end })
-    } else if (word.length > 1 && first === "!") {
-      out.push({ kind: "reminder", start: i, end: end })
+    } else {
+      var kind = quickAddWordKind(word, projectSeen)
+      if (kind) {
+        out.push({ kind: kind, start: i, end: end })
+        if (kind === "project") projectSeen = true
+      }
     }
     i = end
   }
@@ -658,6 +665,10 @@ function personal(model, options, task) {
   return !(options && options.hideOthers && othersTask(model, task))
 }
 
+function isMarked(map, id) {
+  return has(map, id) && !!map[id]
+}
+
 function isHidden(options, id) {
   return !!(options && has(options.hidden, id) && options.hidden[id])
 }
@@ -690,6 +701,27 @@ function counts(model, today, options) {
 
 // ---- rows -------------------------------------------------------------------
 
+function rowShowsDate(due, today, view, moved) {
+  return !!due && (moved || view === "inbox" || view === "project" || view === "search" || due.day < today)
+}
+
+function hasTaskDetails(task, due) {
+  return task.deadline !== "" || task.labels.length > 0 || (!!due && due.recurring)
+}
+
+function rowShowsProject(project, view, projectId, inboxId) {
+  // The project everywhere but its own view and search (which heads each
+  // project's results with its name); in the Inbox only for a task from
+  // elsewhere (which the Inbox view doesn't list).
+  return !!project && view !== "project" && view !== "search" && (view !== "inbox" || projectId !== inboxId)
+}
+
+function rowAssignee(model, task) {
+  // Assigned to someone else: their first name (an unknown id: nothing).
+  var userId = model.user && model.user.id
+  return task.responsible && task.responsible !== userId && has(model.people, task.responsible) ? model.people[task.responsible] : null
+}
+
 // One list row. `kind`: "header" (a section or day title, not a cursor
 // stop), "fold" (Upcoming's folded Overdue row, a stop) or "task".
 // `options`: struck and unconfirmed ({id: true}), moves ({id: day}, a
@@ -704,14 +736,9 @@ function taskRow(model, entry, today, view, options) {
   var moved = has(moves, task.id)
   // A moved row shows its new date wherever it stands.
   var due = moved ? movedDue(task, moves[task.id]) : task.due
-  var showDate = !!due && (moved || view === "inbox" || view === "project" || view === "search" || due.day < today)
-  // The project everywhere but its own view and search (which heads each
-  // project's results with its name); in the Inbox only for a task from
-  // elsewhere (which the Inbox view doesn't list).
-  var showProject = !!project && view !== "project" && view !== "search" && (view !== "inbox" || task.projectId !== model.inboxId)
-  // Assigned to someone else: their first name (an unknown id: nothing).
-  var userId = model.user && model.user.id
-  var person = task.responsible && task.responsible !== userId && has(model.people, task.responsible) ? model.people[task.responsible] : null
+  var showDate = rowShowsDate(due, today, view, moved)
+  var showProject = rowShowsProject(project, view, task.projectId, model.inboxId)
+  var person = rowAssignee(model, task)
   return {
     kind: "task",
     key: "task:" + task.id,
@@ -734,13 +761,13 @@ function taskRow(model, entry, today, view, options) {
     showProject: showProject,
     assignee: person ? person.name.split(/\s+/)[0] : "",
     // A second line (date, project, labels, recurring) under the text.
-    detail: showDate || moved || task.deadline !== "" || showProject || task.labels.length > 0 || !!person || (!!due && due.recurring),
+    detail: showDate || moved || showProject || !!person || hasTaskDetails(task, due),
     projectName: project ? project.name : "",
     projectRole: project ? colorRole(project.color) : "muted",
     labels: task.labels,
-    struck: has(struck, task.id) && !!struck[task.id],
+    struck: isMarked(struck, task.id),
     // Its completion's outcome is unknown until the next snapshot.
-    unconfirmed: has(unconfirmed, task.id) && !!unconfirmed[task.id]
+    unconfirmed: isMarked(unconfirmed, task.id)
   }
 }
 
@@ -1086,7 +1113,7 @@ function todayOverview(model, today, options) {
   visibleTasks(model, options, function (task) {
     return (!!task.due && task.due.day <= tomorrow) || deadlineSoon(task)
   }).forEach(function (task) {
-    var done = has(struck, task.id) && !!struck[task.id]
+    var done = isMarked(struck, task.id)
     if (deadlineSoon(task) && !done)
       deadlines.push(task)
     if (!task.due || task.due.day > tomorrow)
@@ -1126,7 +1153,7 @@ function todayOverview(model, today, options) {
     out.end = Math.max(out.end, Math.min(24, Math.ceil((m + BLOCK_MINUTES) / 60)))
     for (var h = Math.floor(m / 60); h * 60 < Math.min(m + BLOCK_MINUTES, 24 * 60); h++)
       busy[h] = true
-    var done = has(struck, task.id) && !!struck[task.id]
+    var done = isMarked(struck, task.id)
     if (!out.next && !done && m > now)
       out.next = { id: task.id, text: task.text, time: task.due.time, inMinutes: m - now }
   })
@@ -1200,7 +1227,7 @@ function todayOverview(model, today, options) {
       time: task.due.time,
       minutes: m,
       length: Math.min(BLOCK_MINUTES, out.end * 60 - m),
-      struck: has(struck, task.id) && !!struck[task.id],
+      struck: isMarked(struck, task.id),
       lane: lane,
       lanes: 1,
       more: 0

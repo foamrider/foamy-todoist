@@ -114,86 +114,99 @@ function sameLabels(a, b) {
   return a.length === b.length && JSON.stringify(a.slice().sort()) === JSON.stringify(b.slice().sort())
 }
 
+function editFields(fields) {
+  return { fields: fields, error: "" }
+}
+
+function invalidEdit(error) {
+  return { fields: null, error: error }
+}
+
+function contentChange(task, value) {
+  var content = String(value).trim()
+  if (content === task.content.trim())
+    return editFields(null)
+  if (content === "")
+    return invalidEdit(ERRORS.emptyContent)
+  if (chars(content) > MAX_CONTENT)
+    return invalidEdit(ERRORS.longContent)
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(content))
+    return invalidEdit(ERRORS.controlContent)
+  return editFields({ content: content })
+}
+
+function descriptionChange(value, description) {
+  var text = String(value)
+  if (typeof description !== "string" || sameDescription(text, description))
+    return editFields(null)
+  if (chars(text) > MAX_DESCRIPTION)
+    return invalidEdit(ERRORS.longDescription)
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(text))
+    return invalidEdit(ERRORS.controlDescription)
+  return editFields({ description: text })
+}
+
+function labelsChange(task, value) {
+  var labels = Array.isArray(value) ? value : []
+  if (task.labelsTruncated || sameLabels(labels, task.labels))
+    return editFields(null)
+  var seen = Object.create(null)
+  for (var i = 0; i < labels.length; i++) {
+    var name = labels[i]
+    if (typeof name !== "string" || name === "" || chars(name) > MAX_LABEL || /[\u0000-\u001f\u007f-\u009f]/.test(name))
+      return invalidEdit(ERRORS.labels)
+    if (seen[name.toLowerCase()])
+      return invalidEdit(ERRORS.twiceLabel)
+    seen[name.toLowerCase()] = true
+  }
+  if (labels.length > MAX_LABELS)
+    return invalidEdit(ERRORS.labels)
+  return editFields({ labels: labels.slice() })
+}
+
+function placeChange(task, value) {
+  // Only what the user changed; the helper always sends a requested move.
+  var place = parsePlace(value)
+  if (place.projectId === "" || (place.projectId === task.projectId && place.sectionId === task.sectionId))
+    return editFields(null)
+  if (place.projectId !== task.projectId)
+    return editFields(place.sectionId ? { project_id: place.projectId, section_id: place.sectionId } : { project_id: place.projectId })
+  // The same project: into a section, or out to its root (which needs the project).
+  return editFields(place.sectionId ? { section_id: place.sectionId } : { project_id: place.projectId, section_id: "" })
+}
+
 // One field's save: {fields, error}. `fields` holds only what changed, in
 // the helper's names (null: nothing to send); `error` is a catalog key
 // ("" when it can be sent). An emptied date or deadline removes it.
 function change(task, key, value, description) {
-  var none = { fields: null, error: "" }
-  var fail = function (error) {
-    return { fields: null, error: error }
-  }
-  var send = function (fields) {
-    return { fields: fields, error: "" }
-  }
   if (!task)
-    return none
+    return editFields(null)
   switch (key) {
-  case "content":
-    var content = String(value).trim()
-    if (content === task.content.trim())
-      return none
-    if (content === "")
-      return fail(ERRORS.emptyContent)
-    if (chars(content) > MAX_CONTENT)
-      return fail(ERRORS.longContent)
-    if (/[\u0000-\u001f\u007f-\u009f]/.test(content))
-      return fail(ERRORS.controlContent)
-    return send({ content: content })
+  case "content": return contentChange(task, value)
   case "due":
     var due = String(value).trim()
     if (due === task.dueString.trim())
-      return none
+      return editFields(null)
     if (chars(due) > MAX_DUE_STRING || /[\u0000-\u001f\u007f-\u009f]/.test(due))
-      return fail(ERRORS.dueString)
-    return send({ due_string: due })
+      return invalidEdit(ERRORS.dueString)
+    return editFields({ due_string: due })
   case "deadline":
     var deadline = String(value).trim()
     if (deadline === task.deadline)
-      return none
+      return editFields(null)
     if (deadline !== "" && !validDate(deadline))
-      return fail(ERRORS.deadline)
-    return send({ deadline: deadline })
+      return invalidEdit(ERRORS.deadline)
+    return editFields({ deadline: deadline })
   case "priority":
     var priority = Number(value)
     if (priority === task.priority || [1, 2, 3, 4].indexOf(priority) < 0)
-      return none
-    return send({ priority: priority })
-  case "labels":
-    var labels = Array.isArray(value) ? value : []
-    if (task.labelsTruncated || sameLabels(labels, task.labels))
-      return none
-    var seen = Object.create(null)
-    for (var i = 0; i < labels.length; i++) {
-      var name = labels[i]
-      if (typeof name !== "string" || name === "" || chars(name) > MAX_LABEL || /[\u0000-\u001f\u007f-\u009f]/.test(name))
-        return fail(ERRORS.labels)
-      if (seen[name.toLowerCase()])
-        return fail(ERRORS.twiceLabel)
-      seen[name.toLowerCase()] = true
-    }
-    if (labels.length > MAX_LABELS)
-      return fail(ERRORS.labels)
-    return send({ labels: labels.slice() })
-  case "place":
-    // Only what the user changed; the helper always sends a requested move.
-    var place = parsePlace(value)
-    if (place.projectId === "" || (place.projectId === task.projectId && place.sectionId === task.sectionId))
-      return none
-    if (place.projectId !== task.projectId)
-      return send(place.sectionId ? { project_id: place.projectId, section_id: place.sectionId } : { project_id: place.projectId })
-    // The same project: into a section, or out to its root (which needs the project).
-    return send(place.sectionId ? { section_id: place.sectionId } : { project_id: place.projectId, section_id: "" })
-  case "description":
-    var text = String(value)
-    if (typeof description !== "string" || sameDescription(text, description))
-      return none
-    if (chars(text) > MAX_DESCRIPTION)
-      return fail(ERRORS.longDescription)
-    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(text))
-      return fail(ERRORS.controlDescription)
-    return send({ description: text })
+      return editFields(null)
+    return editFields({ priority: priority })
+  case "labels": return labelsChange(task, value)
+  case "place": return placeChange(task, value)
+  case "description": return descriptionChange(value, description)
   }
-  return none
+  return editFields(null)
 }
 
 // The helper's apply request for one save: one `update` command.
