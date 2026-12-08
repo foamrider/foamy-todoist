@@ -453,6 +453,29 @@ test('fresh snapshots: a stale add reply confirms nothing', () => {
   assert.equal(Model.freshSnapshot(null), false);
 });
 
+test('stale Quick Add updates the confirmed id in place and ignores other cached rows', () => {
+  const current = snapshotWith([task('a', 'First', 'in'), task('b', 'Second', 'in'), task('c', 'Last', 'in')]);
+  const projects = model(current).projects;
+  const reply = {
+    user: current.user, stale: true, added: 'b',
+    tasks: [task('c', 'Old title', 'in'), task('b', 'Confirmed title', 'in')],
+  };
+  const updated = Model.withAddedTask(current, projects, reply);
+  assert.deepEqual(updated.tasks.map(row => [row.id, row.content]), [['a', 'First'], ['b', 'Confirmed title'], ['c', 'Last']]);
+  for (const unusable of [
+    { added: 'absent' }, { tasks: [] }, { user: { id: 'other' } }, { tasks: [task('b', 'Orphan', 'gone')] },
+  ]) assert.equal(Model.withAddedTask(current, projects, { ...reply, ...unusable }), current);
+});
+
+test('stale Quick Add at the open-task limit keeps existing rows and marks the list partial', () => {
+  const current = snapshotWith(Array.from({ length: 20000 }, (_, i) => task(String(i), 'Task', 'in')));
+  const reply = { user: current.user, added: 'new', tasks: [task('new', 'New task', 'in')] };
+  const updated = Model.withAddedTask(current, model(current).projects, reply);
+  assert.equal(updated.tasks.length, 20000);
+  assert.equal(updated.tasks, current.tasks);
+  assert.equal(updated.truncated, true);
+});
+
 // ---- autocomplete in the add field --------------------------------------------
 const suggestModel = () => Model.index(Object.assign(Fixtures.snapshot(TODAY), {
   projects: Fixtures.snapshot(TODAY).projects.concat([
