@@ -335,6 +335,8 @@ STEPS = r"""
       if (!check(JSON.stringify(chipTexts) === JSON.stringify(["time:" + ruleTask.due.time + " dimmed", "repeat:" + ruleTask.dueString]), "a repeating task's chips: Time dimmed, its rule (" + JSON.stringify(chipTexts) + ")")) return;
       shell.put("reply-apply.json", JSON.stringify(Object.assign(shell.snapshot(["t1"]), { results: { [ruleTask.id]: "ok" } })));
       shell.ruleTask = ruleTask;
+      // The Time chip's save refuses a repeating task (a date would drop its rule).
+      if (!check(store.saveTime(ruleTask.id, rulePicker.day, "10:00") === -1 && !store.savingTask(ruleTask.id) && Model.has(store.moves, ruleTask.id), "a time for a repeating task is refused, nothing queued")) return;
       var repeatChip = shell.findAll(rulePicker.menu.panel, "foamyDatePickerChip")[1];
       var stop = shell.find(repeatChip, "foamyDatePickerChipRemove");
       stop.clicked();

@@ -422,13 +422,12 @@ QtObject {
     return saveDue(id, Model.timedDate(task, day, time))
   }
   // The Repeat chip's × and Remove: the task on `day` (as saveTime), its
-  // time kept, no longer repeating. On its own day its date goes back as it
-  // is (a fixed-zone instant unchanged).
+  // time kept, no longer repeating (Model.stoppedDate).
   function stopRepeating(id, day) {
     var task = model.byId[id]
     if (!task || !Model.validDate(day))
       return -1
-    return saveDue(id, task.due && day === task.due.day ? task.dueDate : Model.movedDate(task, day))
+    return saveDue(id, Model.stoppedDate(task, day))
   }
   function saveDue(id, date) {
     if (typeof date !== "string")

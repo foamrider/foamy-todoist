@@ -1125,6 +1125,13 @@ function movedDate(task, day) {
   return local.toISOString().slice(0, 19) + "Z"
 }
 
+// The date the Repeat chip's × sends: the task on `day`, no longer
+// repeating. On its own day its date as it is (a fixed-zone instant
+// unchanged, seconds and all), else a move's (movedDate).
+function stoppedDate(task, day) {
+  return task.due && day === task.due.day ? task.dueDate : movedDate(task, day)
+}
+
 // The date picker's Time chip: "9", "09", "9:30", "09.30" as "HH:MM" (a
 // day's time), null for anything else.
 function parseTime(text) {
@@ -2063,5 +2070,5 @@ if (typeof module !== "undefined")
     TRUNCATED_TEXT, EMPTY_TEXTS, emptyText, suggestions, applySuggestion, suggestionTyped, typedAfter, weekDayHeading,
     upcomingGroup, upcomingHeading, trailingDay, UPCOMING_KEYS, detailDate, DETAIL_KEYS, openArgv, DEFAULT_RETRY_SECONDS, retryDelayMs, freshSnapshot, withAddedTask, operationViews,
     MAX_TEXT, quickAddTokens, quickAddRuns, PLACEHOLDER_KEYS, addPlaceholder, dueWords, dayWords, dayRole, weekColumns, shiftedDay, capitalized, dayDate,
-    weekEndOf, weekendDay, projectIcon, PROJECT_ICONS, repeatRules, readRule, ruleDates, parseTime, timedDate, searchWords, matchRuns, movedDue, movedDate, FOLD_BEFORE, FOLD_FROM, BLOCK_MINUTES, timelineRows, timelineAt, MAX_LANES, WHEN_KEYS, todayOverview, listOverview, upcomingOverview, overview, AHEAD_KEYS, aheadText
+    weekEndOf, weekendDay, projectIcon, PROJECT_ICONS, repeatRules, readRule, ruleDates, parseTime, timedDate, searchWords, matchRuns, movedDue, movedDate, stoppedDate, FOLD_BEFORE, FOLD_FROM, BLOCK_MINUTES, timelineRows, timelineAt, MAX_LANES, WHEN_KEYS, todayOverview, listOverview, upcomingOverview, overview, AHEAD_KEYS, aheadText
   }

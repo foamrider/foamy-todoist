@@ -1115,6 +1115,13 @@ test('a move keeps the time: all-day stays all-day, floating stays floating, a f
   assert.equal(Model.movedDue(m.byId.float, ''), null);
 });
 
+test('stopping a repeat: its own day sends its date as it is (a fixed-zone instant with its seconds), another day a move', () => {
+  const m = model(snapshotWith([task('fixed', 'Fixed', 'p', { due: due('2026-11-16T13:30:45Z') })]));
+  const fixed = m.byId.fixed;
+  assert.equal(Model.stoppedDate(fixed, fixed.due.day), '2026-11-16T13:30:45Z');
+  assert.equal(Model.stoppedDate(fixed, '2026-11-20'), Model.movedDate(fixed, '2026-11-20'));
+});
+
 test('a pending move: the row stays in its group and shows its new day; the Week card moves', () => {
   const m = model();
   const moves = { t4: '2026-11-17' };
