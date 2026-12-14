@@ -34,9 +34,11 @@ const MAX_DUE_STRING: usize = 200;
 const MAX_ZONE: usize = 64;
 /// 2: labels; 3: collaborators and shared projects; 4: tasks' assignees
 /// (`responsible_uid`); 5: tasks' deadlines; 6: a fixed-zone due date's
-/// `timezone`. An older cache keeps only its user, so the next sync is a
-/// full one that brings them.
-const CACHE_VERSION: u64 = 6;
+/// `timezone`; 7: projects' icons; 8: a repeating due date's whole rule
+/// and language (`due.rule`, `due.lang`). An older cache keeps only its
+/// user, so
+/// the next sync is a full one that brings them.
+const CACHE_VERSION: u64 = 8;
 
 /// A Todoist id: 1–64 ASCII letters, digits, `_` or `-`.
 pub fn valid_id(text: &str) -> bool {
@@ -197,18 +199,52 @@ fn due(record: &Value) -> Result<Value, ()> {
             {
                 out["timezone"] = json!(zone);
             }
+            // A repeating date's rule as Todoist has it (not `string`, which
+            // may be cut) and the language it is in: a move of one
+            // occurrence sends both back. The cache keeps `rule` itself,
+            // null when it was too long to keep whole; read back, the cut
+            // `string` never stands in for it.
+            if flag(due, "is_recurring") {
+                let whole = |rule: &&str| {
+                    !rule.trim().is_empty()
+                        && rule.chars().count() <= MAX_DUE_STRING
+                        && !rule.chars().any(char::is_control)
+                };
+                let rule = match due.get("rule") {
+                    Some(kept) => kept.as_str().filter(whole),
+                    None => string(due, "string").filter(whole),
+                };
+                out["rule"] = rule.map_or(Value::Null, |rule| json!(rule));
+                if rule.is_some()
+                    && let Some(lang) = string(due, "lang").filter(|lang| valid_lang(lang))
+                {
+                    out["lang"] = json!(lang);
+                }
+            }
             Ok(out)
         }
     }
 }
 
-/// A kept task as the panel gets it: without the cache-only `due.timezone`.
+/// A kept task as the panel gets it: without the cache-only `due.timezone`,
+/// `due.rule` and `due.lang`.
 fn panel_task(task: &Value) -> Value {
     let mut task = task.clone();
     if let Some(due) = task.get_mut("due").and_then(Value::as_object_mut) {
         due.remove("timezone");
+        due.remove("rule");
+        due.remove("lang");
     }
     task
+}
+
+/// A due date's language as Todoist names it: `en`, `nb`, `zh_CN`.
+fn valid_lang(text: &str) -> bool {
+    let (code, region) = text.split_once('_').unwrap_or((text, "XX"));
+    (2..=3).contains(&code.len())
+        && code.bytes().all(|b| b.is_ascii_lowercase())
+        && (2..=4).contains(&region.len())
+        && region.bytes().all(|b| b.is_ascii_alphabetic())
 }
 
 /// A deadline: Todoist's `{"date":"YYYY-MM-DD","lang":…}` (no time, never
@@ -288,6 +324,25 @@ pub fn normalize_task(record: &Value) -> Change {
     }
 }
 
+/// A project's icon: Todoist's name for it (`briefcase`, `sun_max`; 1–64
+/// lowercase letters, digits or `_`), or null for the default `#` (also for
+/// a name that isn't one). Names Todoist adds later pass: the panel shows
+/// `#` for one it doesn't know.
+fn project_icon(record: &Value) -> Value {
+    match string(record, "icon") {
+        Some(name)
+            if !name.is_empty()
+                && name.len() <= 64
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') =>
+        {
+            json!(name)
+        }
+        _ => Value::Null,
+    }
+}
+
 pub fn normalize_project(record: &Value) -> Change {
     let Some(id) = id_field(record, "id") else {
         return Change::Skip;
@@ -300,6 +355,7 @@ pub fn normalize_project(record: &Value) -> Change {
             "id": id,
             "name": cap(string(record, "name").ok_or(())?, MAX_NAME),
             "color": cap(string(record, "color").unwrap_or("charcoal"), 32),
+            "icon": project_icon(record),
             "parent_id": optional_id(record, "parent_id")?,
             "child_order": integer(record, "child_order"),
             // Todoist's field is `inbox_project`; the cache keeps `inbox`.
@@ -474,8 +530,9 @@ impl State {
         let value: Value = serde_json::from_slice(data).ok()?;
         match value.get("version").and_then(Value::as_u64) {
             Some(CACHE_VERSION) => {}
-            // Written before labels, collaborators, assignees, deadlines or
-            // time zones: only the user is kept; a full sync follows.
+            // Written before labels, collaborators, assignees, deadlines, time
+            // zones, project icons or repeating rules: only the user is kept;
+            // a full sync follows.
             Some(1..CACHE_VERSION) => {
                 let mut state = State::empty();
                 state.user = value.get("user").and_then(normalize_user);
@@ -607,6 +664,12 @@ impl State {
         self.sync_token = token.to_string();
         self.synced_at = Some(now.to_string());
         Ok(())
+    }
+
+    /// A repeating task's whole rule and its language (see [`due`]).
+    pub fn due_rule(&self, id: &str) -> Option<(&str, Option<&str>)> {
+        let due = self.tasks.get(id).and_then(|task| task.get("due"))?;
+        Some((string(due, "rule")?, string(due, "lang")))
     }
 
     /// The fixed time zone of a task's `…Z` due date, when one is known.
@@ -1015,9 +1078,9 @@ mod tests {
         for bad in [
             &b"{"[..],
             b"[]",
-            br#"{"version":7,"sync_token":"A"}"#,
+            br#"{"version":9,"sync_token":"A"}"#,
             br#"{"version":0,"sync_token":"A"}"#,
-            br#"{"version":6,"sync_token":5}"#,
+            br#"{"version":8,"sync_token":5}"#,
         ] {
             assert!(
                 State::from_cache(bad).is_none(),
@@ -1215,6 +1278,27 @@ mod tests {
                 state.tasks.is_empty() && state.projects.is_empty(),
                 "version {version}"
             );
+        }
+    }
+
+    #[test]
+    fn a_project_keeps_a_named_icon_and_nothing_else() {
+        for (icon, kept) in [
+            (json!("briefcase"), json!("briefcase")),
+            (json!("sun_max"), json!("sun_max")),
+            (json!("a_name_added_later_2"), json!("a_name_added_later_2")),
+            (Value::Null, Value::Null),
+            (json!(""), Value::Null),
+            (json!("Briefcase"), Value::Null),
+            (json!("../x"), Value::Null),
+            (json!("x".repeat(65)), Value::Null),
+            (json!(7), Value::Null),
+        ] {
+            let record = json!({"id": "P1", "name": "Work", "icon": icon});
+            let Change::Keep(_, project) = normalize_project(&record) else {
+                panic!("{icon}: dropped");
+            };
+            assert_eq!(project["icon"], kept, "{icon}");
         }
     }
 

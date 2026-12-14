@@ -1,4 +1,4 @@
-// foamy-kit 0.18.1 5592404e3c4e7163e2f415b7a176ff06d9638d3fd2a0080079905c703395e9d1 — do not edit; change foamy-kit and run sync
+// foamy-kit 0.20.0 794d13b394ff0f00f1615e9142f873d80b5758a0e52fad6ac57b4dd0ea3eaa9e — do not edit; change foamy-kit and run sync
 //! Bounded child processes: a deadline, a cap on captured output, a kill on
 //! either, and control over the environment, standard input, the process
 //! group or session, resource limits, CPU and I/O priority and death with
@@ -1741,17 +1741,20 @@ mod tests {
 
     #[test]
     fn pipeline_whose_second_stage_cannot_start_kills_the_first() {
-        let dir = crate::fs::tests::TempDir::new("spawn");
-        let a = dir.0.join("a");
-        let error = sh("echo $$ > \"$0\"; exec sleep 30")
-            .arg(&a)
+        // Linux lists children here until they are reaped. Looking at this
+        // test thread avoids racing the child's startup or other test threads.
+        let children = Path::new("/proc/thread-self/children");
+        let before = std::fs::read(children).unwrap();
+        let error = Bounded::new("/bin/sleep")
+            .arg("30")
             .pipe_into(Bounded::new("/nonexistent/foamy"))
             .run()
             .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::NotFound);
-        // The first may not have written its pid before the kill.
-        if a.exists() {
-            assert!(gone(&pids(&a)[0]), "killed and reaped");
-        }
+        assert_eq!(
+            std::fs::read(children).unwrap(),
+            before,
+            "killed and reaped"
+        );
     }
 }

@@ -107,8 +107,8 @@ STEPS = r"""
       // is open.
       wv.editor.setError("due", "Todoist answered HTTP 500.");
       wv.editor.openDateMenu(false);
-      if (!check(wv.editor.menu.opened && store.holdingUndo, "a menu open: the undo window waits")) return;
-      wv.editor.menu.activate(1);
+      if (!check(wv.editor.datePicker.opened && store.holdingUndo, "the date picker open: the undo window waits")) return;
+      wv.editor.datePicker.menu.activate(1);
       if (!check(store.moves.t4 === tomorrowDay && wv.editor.errorOf("due") === "" && wv.editor.dueLabel === "Tomorrow 14:00" && !store.holdingUndo && store.undoWindow.running, "the pick replaced the refused draft; the window runs again (" + wv.editor.dueLabel + ")")) return;
       store.undo("t4");
       // A moved Week card: Space completes it (it has no Undo to show).
@@ -165,14 +165,14 @@ STEPS = r"""
       other.editor.openDateMenu(false);
       store.move("t2", Model.addDays(shell.today, 1));
       failedView.openDateMenu("t2", failedView.band, false);
-      if (!check(other.editor.menu.opened && failedView.dateMenuItem.opened, "menus open on both panels")) return;
+      if (!check(other.editor.datePicker.opened && failedView.dateMenuItem.opened, "pickers open on both panels")) return;
       failedView.dateMenuItem.close();
       if (!check(!store.undoWindow.running && store.pending, "closing the row menu preserves the other panel's editor hold")) return;
       failedView.openDateMenu("t2", failedView.band, false);
       twoLoader.active = false;
       shell.afterFrame(failedView, function() {
         if (!check(!shell.two && failedView.dateMenuItem.opened && !store.undoWindow.running && store.pending, "unloading the editor panel preserves the row menu's hold")) return;
-        failedView.dateMenuItem.activate(0);
+        failedView.dateMenuItem.menu.activate(0);
         if (!check(store.moves.t2 === shell.today && store.undoWindow.running, "the last menu changes the move and resumes Undo")) return;
         store.undo("t2");
         twoLoader.active = Qt.binding(function() { return shell.panelsAlive; });

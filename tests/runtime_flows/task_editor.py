@@ -381,34 +381,44 @@ STEPS = r"""
       ev.mouseClick(editor1, (bandFrom + bandTo) / 2, bandY, Qt.LeftButton, Qt.NoModifier, -1);
       if (!check(bandTo - bandFrom > 2 * Kit.FoamyStyle.gap && !editor1.contentField.inputActiveFocus && editor1.activeFocus && view.pageShown && !editor1.menu.opened && shell.calls("apply").length === applied, "a click on the band's empty space took the keys to the page (" + JSON.stringify([bandFrom, bandTo, editor1.contentField.inputActiveFocus, editor1.activeFocus]) + ")")) return;
       // No deadline: the row says "Add deadline" (no caption); a click
-      // opens a one-line field. A deadline that isn't a day: said at once,
-      // nothing sent, the field stays open; Esc drops it and closes the field.
+      // opens the deadline picker (no This weekend). A typed deadline that
+      // isn't a day: said at once, nothing sent, the row's field open with
+      // it; Esc drops it and closes the field.
       var deadlineSection = shell.find(editor1, "section-deadline");
       var deadlineEmpty = shell.find(deadlineSection, "sectionEmpty");
       var deadlineBox = shell.find(deadlineSection, "sectionBox");
       if (!check(deadlineEmpty.visible && deadlineEmpty.text === "Add deadline" && !shell.find(deadlineSection, "sectionCaption").visible && deadlineBox.Accessible.name === "Add deadline" && shell.valueText(editor1, "deadlineRow") === "" && !editor1.deadlineField.visible, "no deadline: the row says Add deadline")) return;
       // The row is one click target, as in Todoist: the pointer over its
-      // words lights all of it, a click there opens the field.
+      // words lights all of it, a click there opens the picker.
       ev.mouseMove(deadlineEmpty, 4, deadlineEmpty.height / 2, -1, Qt.NoButton, Qt.NoModifier);
       if (!check(deadlineBox.lit && !shell.sectionBox(editor1, "section-due").lit, "hover lights the whole section, alone")) return;
       ev.mouseClick(deadlineEmpty, 4, deadlineEmpty.height / 2, Qt.LeftButton, Qt.NoModifier, -1);
-      if (!check(editor1.deadlineField.visible && editor1.deadlineField.inputActiveFocus && !deadlineEmpty.visible && !deadlineBox.lit, "a click on the row opened the deadline field with the caret")) return;
+      var deadlinePicker = editor1.deadlineDatePicker;
+      var deadlineTexts = deadlinePicker.menu.entries.map(function(e) { return e.text; });
+      if (!check(deadlinePicker.opened && deadlinePicker.field.inputActiveFocus && JSON.stringify(deadlineTexts) === JSON.stringify(["Today", "Tomorrow", "Next week", "No deadline"]) && deadlinePicker.grid.title === "November 2026", "a click on the row opened the deadline picker, the caret in its field (" + JSON.stringify(deadlineTexts) + ")")) return;
       for (var d1 of "2026-02-30") ev.keyClickChar(d1, Qt.NoModifier, -1);
       ev.keyClick(Qt.Key_Return, Qt.NoModifier, -1);
       var deadlineError = shell.find(deadlineSection, "fieldErrorText");
-      if (!check(deadlineError.visible && deadlineError.text === "Enter a deadline as YYYY-MM-DD." && shell.calls("apply").length === shell.callsBefore + 1 && editor1.deadlineField.inputActiveFocus, "a bad deadline is caught before sending, the field open")) return;
+      if (!check(!deadlinePicker.opened && deadlineError.visible && deadlineError.text === "Enter a deadline as YYYY-MM-DD." && shell.calls("apply").length === shell.callsBefore + 1 && editor1.deadlineField.visible && editor1.deadlineField.text === "2026-02-30" && editor1.deadlineField.inputActiveFocus, "a bad deadline is caught before sending, the row's field open with it")) return;
       ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1);
       if (!check(editor1.deadlineField.text === "" && !deadlineError.visible && !editor1.deadlineField.visible && deadlineBox.activeFocus && view.pageShown, "Esc dropped the change, closed the field, the keys on its section")) return;
       // A save Todoist refuses: the error under the date, with Retry, the text kept.
       shell.put("reply-apply.json", JSON.stringify(Object.assign(shell.snapshotWith({ t4: { content: "Review the **PR**" } }), { results: { t4: { code: "HTTP", error: "Todoist answered HTTP %1.\u001f500" } } })));
       var dueRow1 = shell.find(editor1, "dueRow");
-      // Date: a click opens the days (as the list's menu) and Type a date….
+      // Date: a click opens the picker (as the list's): the quick picks with
+      // their weekday, the task's day checked, its month.
       ev.mouseClick(dueRow1, dueRow1.width / 2, dueRow1.height / 2, Qt.LeftButton, Qt.NoModifier, -1);
-      var dueTexts = editor1.menu.entries.filter(function(e) { return !e.separator; }).map(function(e) { return e.text; });
-      if (!check(editor1.menu.opened && JSON.stringify(dueTexts) === JSON.stringify(["Today", "Tomorrow", "Next week", "No date", "Type a date…"]), "the date row opens the days and Type a date… (" + JSON.stringify(dueTexts) + ")")) return;
+      var duePicker = editor1.datePicker;
+      var dueTexts = duePicker.menu.entries.map(function(e) { return e.text + (e.detail ? " " + e.detail : "") + (e.checked ? " ✓" : ""); });
+      if (!check(duePicker.opened && editor1.menuOpen && JSON.stringify(dueTexts) === JSON.stringify(["Today Wed ✓", "Tomorrow Thu", "This weekend Sat", "Next week Sun 22 Nov", "No date"]) && duePicker.grid.selectedKey === shell.today, "the date row opens the picker (" + JSON.stringify(dueTexts) + ")")) return;
       // Tomorrow: the row says so at once (the time kept); undone here.
-      editor1.menu.activate(1);
-      if (!check(!editor1.menu.opened && store.moves.t4 === Model.addDays(shell.today, 1) && shell.valueText(editor1, "dueRow") === "Tomorrow 14:00", "Tomorrow from the editor: the row says Tomorrow 14:00 (" + shell.valueText(editor1, "dueRow") + ")")) return;
+      duePicker.menu.activate(1);
+      if (!check(!duePicker.opened && store.moves.t4 === Model.addDays(shell.today, 1) && shell.valueText(editor1, "dueRow") === "Tomorrow 14:00", "Tomorrow from the editor: the row says Tomorrow 14:00 (" + shell.valueText(editor1, "dueRow") + ")")) return;
+      store.undo("t4");
+      // A day of the month moves it too, the time kept; undone here.
+      ev.mouseClick(dueRow1, dueRow1.width / 2, dueRow1.height / 2, Qt.LeftButton, Qt.NoModifier, -1);
+      duePicker.grid.dayActivated("2026-11-27");
+      if (!check(!duePicker.opened && store.moves.t4 === "2026-11-27", "a day of the month moves the task (" + JSON.stringify(store.moves) + ")")) return;
       store.undo("t4");
       // From the keys a menu starts on the current choice: Enter twice
       // keeps P3 (it used to set P1).
@@ -417,18 +427,16 @@ STEPS = r"""
       var priorityAt = editor1.menu.currentIndex;
       if (!check(editor1.menu.opened && priorityAt >= 0 && editor1.menu.entries[priorityAt].text === "P3", "Enter on Priority: the menu starts on P3 (" + priorityAt + ")")) return;
       ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1);
+      // Words in the picker's field: Enter saves them, as the row's field would.
       ev.mouseClick(dueRow1, dueRow1.width / 2, dueRow1.height / 2, Qt.LeftButton, Qt.NoModifier, -1);
-      editor1.menu.activate(editor1.menu.entries.findIndex(function(e) { return e.text === "Type a date…"; }));
-      if (!check(editor1.dueField.visible && editor1.dueField.inputActiveFocus && editor1.dueField.text === "today 14:00" && !dueRow1.visible, "Type a date… opened the field with Todoist's words")) return;
-      editor1.dueField.selectAll();
+      if (!check(duePicker.opened && duePicker.field.inputActiveFocus && duePicker.field.text === "today 14:00" && duePicker.field.selectionStart === 0 && duePicker.field.selectionEnd === 11, "the picker opens with Todoist's words in its field, selected (" + JSON.stringify(duePicker.field.text) + ")")) return;
       for (var n1 of "next monday") ev.keyClickChar(n1, Qt.NoModifier, -1);
-      // Leaving the field saves it.
-      ev.keyClick(Qt.Key_Tab, Qt.NoModifier, -1);
+      ev.keyClick(Qt.Key_Return, Qt.NoModifier, -1);
       break;
     case 72:
       var editor2 = view.editor;
       var sent2 = JSON.parse(shell.calls("apply").pop().slice("apply ".length));
-      if (!check(JSON.stringify(sent2) === JSON.stringify({ commands: [{ op: "update", id: "t4", due_string: "next monday" }], expected_account: "1" }), "Tab out of the date saved it alone (" + JSON.stringify(sent2) + ")")) return;
+      if (!check(JSON.stringify(sent2) === JSON.stringify({ commands: [{ op: "update", id: "t4", due_string: "next monday" }], expected_account: "1" }), "Enter in the picker's field saved the date alone (" + JSON.stringify(sent2) + ")")) return;
       var dueBlock = shell.find(editor2, "section-due");
       if (!check(shell.find(dueBlock, "fieldErrorText").text === "Todoist answered HTTP 500." && shell.find(dueBlock, "fieldRetry").visible && editor2.dueField.text === "next monday", "refused: why, Retry, the text kept")) return;
       if (!check(!editor2.dueField.visible && shell.valueText(editor2, "dueRow") === "next monday", "the field closed; the row shows the kept text (" + shell.valueText(editor2, "dueRow") + ")")) return;
@@ -651,7 +659,20 @@ STEPS = r"""
       // go to what is drawn).
       view.openTask("t4", true);
       var pageEditor = view.editor;
-      wait.waitFor(function() { return view.pageShown && pageEditor.taskId === "t4" && pageEditor.mode === "page"; }, 3000, function(shown) {
+      // The card has settled at the page's height: a menu opened while it
+      // still grows would grow it for room the page is about to have. Its
+      // height the same over several polls, at least the body's.
+      var cardOf = function(item) { while (item && !("borderSpec" in item && "contentBottomInset" in item)) item = item.parent; return item; };
+      var bodyOf = function(item) { while (item && !("foamyMenuReserve" in item)) item = item.parent; return item; };
+      var settled = { height: -1, polls: 0 };
+      wait.waitFor(function() {
+        var card = cardOf(pageEditor), body = bodyOf(pageEditor);
+        if (!view.pageShown || pageEditor.taskId !== "t4" || pageEditor.mode !== "page" || !card || !body || card.height + 0.5 < body.height)
+          return false;
+        settled.polls = Math.abs(card.height - settled.height) < 0.5 ? settled.polls + 1 : 0;
+        settled.height = card.height;
+        return settled.polls >= 5;
+      }, 5000, function(shown) {
       if (!check(shown, "Small's page shows t4 (" + JSON.stringify([view.pageShown, pageEditor.taskId, pageEditor.mode]) + ")")) return;
       shell.afterFrame(pageEditor, function() {
       // The project: the band's title is the place, the Project control (no

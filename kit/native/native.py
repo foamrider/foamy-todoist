@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# foamy-kit 0.18.1 35e99a5c3fac1c4f170bdda15a0a6edc6a0cd4c6f1d180e7caf880f426cfe903 — do not edit; change foamy-kit and run sync
+# foamy-kit 0.20.0 eb294d01749098864b84dc2ce46884ae21dfca9a8e2dbd54803365a6e5e40bb9 — do not edit; change foamy-kit and run sync
 """Build and verify a foamy plugin's native helper, from the plugin alone.
 
 foamy-kit's FoamyNative component copies this file into every plugin that
@@ -173,8 +173,12 @@ def native_pins(plugin):
 
 
 def read_pin(path):
+    return parse_pin(Path(path).read_bytes())
+
+
+def parse_pin(data):
     info = {"files": {}}
-    for line in Path(path).read_text(errors="replace").splitlines():
+    for line in data.decode("utf-8", errors="replace").splitlines():
         parts = line.split()
         if not parts or parts[0].startswith("#"):
             continue
@@ -218,13 +222,24 @@ def native_sources(plugin, crate):
     return sorted(found)
 
 
-def native_source_hash(plugin, crate):
+def native_source_hash(plugin, crate, files=None, removals=()):
     """sha256 over "<sha256 of body>  <path>\\n" lines, sorted by path; kit files
     are hashed without their stamp, so a kit version bump alone never makes a
     binary stale."""
     plugin = Path(plugin)
+    files = files or {}
+    sources = set(native_sources(plugin, crate)).difference(removals)
+    # Sync can introduce crate files that do not yet exist on disk.
+    sources.update(
+        rel
+        for rel in files
+        if rel in ROOT_SOURCES
+        or rel.startswith("kit/rust/")
+        or (rel.startswith(f"{crate}/") and not rel.startswith(f"{crate}/target/") and rel != f"{crate}/{PIN_NAME}")
+    )
     lines = "".join(
-        f"{sha256(unstamped((plugin / rel).read_bytes()))}  {rel}\n" for rel in native_sources(plugin, crate)
+        f"{sha256(unstamped(files[rel] if rel in files else (plugin / rel).read_bytes()))}  {rel}\n"
+        for rel in sorted(sources)
     )
     return sha256(lines.encode())
 
@@ -324,11 +339,10 @@ def verify_native(plugin, lock):
     return problems + notices_problems(plugin, pins)
 
 
-def refresh_pin_kit(path, version):
-    """The pin at `path` with its `kit` line set to `version` (bytes), or
-    None when it already says so or has no kit line. Nothing else changes:
-    the source hash and checksums are the build's."""
-    data = Path(path).read_bytes()
+def refresh_pin_kit(path, version, *, data=None):
+    """Refresh only the kit line. Sync passes the bytes used to check the source hash."""
+    if data is None:
+        data = Path(path).read_bytes()
     lines = data.split(b"\n")
     for index, line in enumerate(lines):
         parts = line.split()
@@ -620,9 +634,9 @@ def build_native(plugin, crate, binary, channel, target_dir):
     return built
 
 
-def open_contained_dir(plugin, rel_dir):
+def open_contained_dir(plugin, rel_dir, *, create=True):
     """An O_DIRECTORY fd for plugin/rel_dir, walked one component at a time
-    with O_NOFOLLOW (creating missing ones, 0755), so no symlinked parent
+    with O_NOFOLLOW (optionally creating missing ones, 0755), so no symlinked parent
     (bin -> elsewhere, bin/x86_64 -> elsewhere) can lead a write outside the
     plugin. The caller closes it."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -634,6 +648,8 @@ def open_contained_dir(plugin, rel_dir):
             try:
                 next_fd = os.open(part, flags, dir_fd=fd)
             except FileNotFoundError:
+                if not create:
+                    raise
                 os.mkdir(part, 0o755, dir_fd=fd)
                 next_fd = os.open(part, flags, dir_fd=fd)
             except OSError as error:

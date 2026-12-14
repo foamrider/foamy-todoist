@@ -1,12 +1,11 @@
-// foamy-kit 0.18.1 45169ba92a11823d6084a167905f5ab65e55e9a1146f69502c636165d4c1685f — do not edit; change foamy-kit and run sync
+// foamy-kit 0.20.0 814c34906af0581353c57a0a03da2738cb0125c3bf4b66be0de3cd2147e9d820 — do not edit; change foamy-kit and run sync
 import QtQuick
 import QtQuick.Controls as Controls
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 
-// A multi-line text field that never lets Qt read the clipboard itself: the
-// multi-line sibling of SafeTextField, with the same safety rules.
+// A multi-line text field with the same paste paths as SafeTextField.
 //
 // Paste (Ctrl+V, Shift+Insert, the context menu, middle-click) goes through
 // FoamyClipboard (kit/clipboard.sh `multiline`): bounded to 16 KiB, NUL-free,

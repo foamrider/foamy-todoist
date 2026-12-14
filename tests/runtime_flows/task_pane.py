@@ -344,8 +344,8 @@ MEMBERS = r"""
     if (!check(store.moves[a.id] === Model.addDays(shell.today, 1) && Object.keys(store.moves).length === 1, "t moved the pane's task to tomorrow (" + JSON.stringify(store.moves) + ")")) return;
     store.undo(a.id);
     view.cursor.emitTextKey(view, "d");
-    if (!check(editor.menu.opened && editor.taskId === a.id && !view.dateMenuItem.opened, "d opened the pane's own Date menu, on its task (" + JSON.stringify([editor.menu.opened, editor.taskId, view.dateMenuItem.opened]) + ")")) return;
-    editor.menu.close();
+    if (!check(editor.datePicker.opened && editor.taskId === a.id && !view.dateMenuItem.opened, "d opened the pane's own date picker, on its task (" + JSON.stringify([editor.datePicker.opened, editor.taskId, view.dateMenuItem.opened]) + ")")) return;
+    editor.datePicker.close();
     view.focusList();
     view.cursor.emitTextKey(view, "e");
     shell.afterFrame(view, function() {
@@ -413,8 +413,8 @@ MEMBERS = r"""
         var first = pointAtFirst();
         if (!check(!built("far39") && view.cursor.index === view.firstRowStop && !view.cursor.byKeys && view.paneTask === "far39", "the pointer on the first row, far39's row not built, the pane on far39 (" + JSON.stringify([!!built("far39"), view.cursor.index, view.cursor.byKeys, view.paneTask]) + ")")) return;
         view.cursor.emitTextKey(view, "d");
-        if (!check(view.editor.menu.opened && view.editor.taskId === "far39" && !view.dateMenuItem.opened && !built("far39"), "d with far39's row not built: the pane's own Date menu (" + JSON.stringify([view.editor.menu.opened, view.editor.taskId, view.dateMenuItem.opened]) + ")")) return;
-        view.editor.menu.close();
+        if (!check(view.editor.datePicker.opened && view.editor.taskId === "far39" && !view.dateMenuItem.opened && !built("far39"), "d with far39's row not built: the pane's own date picker (" + JSON.stringify([view.editor.datePicker.opened, view.editor.taskId, view.dateMenuItem.opened]) + ")")) return;
+        view.editor.datePicker.close();
         view.focusList();
         pointAtFirst();
         if (!check(!built("far39") && view.paneTask === "far39" && !view.cursor.byKeys, "the pointer on the first row again")) return;

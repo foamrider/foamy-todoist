@@ -386,7 +386,7 @@ Item {
                   anchors.verticalCenter: parent.verticalCenter
                   width: FoamyStyle.font.caption
                   height: width
-                  name: "hash"
+                  name: detail.entry ? detail.entry.projectIcon : "hash"
                   color: FoamyPalette.mutedText
                 }
                 PlainText {

@@ -71,6 +71,9 @@ MEMBERS = r"""
     var crowded = shell.snapshot();
     for (var i = 0; i < 26; i++)
       crowded.projects.push({ id: "p" + i, name: (i === 24 ? "Electrician and plumbing quotes for the kitchen and the bathroom upstairs" : "Project " + i), color: "blue", parent_id: null, child_order: 10 + i, inbox: false });
+    // Projects with Todoist's icon have it, the rest the "#".
+    var railIconOf = function(id) { var row = shell.find(view, "rail-" + id); return row ? shell.find(row, "railIcon").name : "none"; };
+    if (!check(JSON.stringify(["work", "home", "reading"].map(railIconOf)) === JSON.stringify(["hash", "house", "book"]), "the rail: each project's icon (" + JSON.stringify(["work", "home", "reading"].map(railIconOf)) + ")")) return;
     store.snapshot = crowded;
     var at = function(item) { return item.mapToItem(view, 0, 0).y; };
     var today = shell.find(view, "rail-today");
@@ -100,14 +103,14 @@ MEMBERS = r"""
           if (!check(shown && cut.truncated && tip.text === cut.text && tip.width <= Commons.Style.space(320) + 0.5 && tip.contentItem.lineCount >= 2 && tip.contentItem.wrapMode === Text.WrapAtWordBoundaryOrAnywhere, "a cut name: the whole name on hover, at most 320 wide, wrapped (" + JSON.stringify([shown, tip.width, tip.contentItem.lineCount]) + ")")) return;
           ev.mouseMove(view.band, 10, 10, -1, Qt.NoButton, Qt.NoModifier);
           store.snapshot = before;
-          // The keys of the task row under the cursor; a repeating one can't move.
+          // The keys of the task row under the cursor, a repeating one's too.
           view.goTo(view.firstRowStop);
           var hints = shell.footerHints(view);
           if (!check(JSON.stringify(hints) === JSON.stringify(["Space Complete", "e Edit", "t Tomorrow", "d Date"]), "wide: the footer names the row's keys (" + JSON.stringify(hints) + ")")) return;
           var repeating = view.stops.map(function(index) { return view.rows[index]; }).findIndex(function(row) { return row.kind === "task" && row.recurring; });
           view.goTo(view.firstRowStop + repeating);
           hints = shell.footerHints(view);
-          if (!check(repeating >= 0 && JSON.stringify(hints) === JSON.stringify(["Space Complete", "e Edit"]), "a repeating task: no t or d (" + JSON.stringify(hints) + ")")) return;
+          if (!check(repeating >= 0 && JSON.stringify(hints) === JSON.stringify(["Space Complete", "e Edit", "t Tomorrow", "d Date"]), "a repeating task: t and d move this occurrence (" + JSON.stringify(hints) + ")")) return;
           view.cursor.index = -1;
           if (!check(shell.footerHints(view).length === 0, "no row under the cursor: no hints")) return;
           var line = shell.find(view, "footerLine");
