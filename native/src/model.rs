@@ -201,16 +201,23 @@ fn due(record: &Value) -> Result<Value, ()> {
             }
             // A repeating date's rule as Todoist has it (not `string`, which
             // may be cut) and the language it is in: a move of one
-            // occurrence sends both back. None when it is too long to keep.
-            if flag(due, "is_recurring")
-                && let Some(rule) = string(due, "string").filter(|rule| {
+            // occurrence sends both back. The cache keeps `rule` itself,
+            // null when it was too long to keep whole; read back, the cut
+            // `string` never stands in for it.
+            if flag(due, "is_recurring") {
+                let whole = |rule: &&str| {
                     !rule.trim().is_empty()
                         && rule.chars().count() <= MAX_DUE_STRING
                         && !rule.chars().any(char::is_control)
-                })
-            {
-                out["rule"] = json!(rule);
-                if let Some(lang) = string(due, "lang").filter(|lang| valid_lang(lang)) {
+                };
+                let rule = match due.get("rule") {
+                    Some(kept) => kept.as_str().filter(whole),
+                    None => string(due, "string").filter(whole),
+                };
+                out["rule"] = rule.map_or(Value::Null, |rule| json!(rule));
+                if rule.is_some()
+                    && let Some(lang) = string(due, "lang").filter(|lang| valid_lang(lang))
+                {
                     out["lang"] = json!(lang);
                 }
             }
@@ -523,8 +530,9 @@ impl State {
         let value: Value = serde_json::from_slice(data).ok()?;
         match value.get("version").and_then(Value::as_u64) {
             Some(CACHE_VERSION) => {}
-            // Written before labels, collaborators, assignees, deadlines or
-            // time zones: only the user is kept; a full sync follows.
+            // Written before labels, collaborators, assignees, deadlines, time
+            // zones, project icons or repeating rules: only the user is kept;
+            // a full sync follows.
             Some(1..CACHE_VERSION) => {
                 let mut state = State::empty();
                 state.user = value.get("user").and_then(normalize_user);
@@ -658,13 +666,13 @@ impl State {
         Ok(())
     }
 
-    /// The fixed time zone of a task's `…Z` due date, when one is known.
-    /// A repeating task's whole rule and its language (`due_rule`, see [`due`]).
+    /// A repeating task's whole rule and its language (see [`due`]).
     pub fn due_rule(&self, id: &str) -> Option<(&str, Option<&str>)> {
         let due = self.tasks.get(id).and_then(|task| task.get("due"))?;
         Some((string(due, "rule")?, string(due, "lang")))
     }
 
+    /// The fixed time zone of a task's `…Z` due date, when one is known.
     pub fn due_zone(&self, id: &str) -> Option<&str> {
         self.tasks
             .get(id)

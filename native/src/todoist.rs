@@ -513,8 +513,20 @@ impl Context {
         // `planned` keeps which UUIDs belong to which task.
         let mut commands = Vec::new();
         let mut planned = Vec::with_capacity(changes.len());
+        // A change refused before sending (a repeating rule the cache doesn't
+        // have whole) is that task's result; the others still go.
+        let mut results = Map::new();
         for change in &changes {
-            let parts = change.commands(&state)?;
+            let parts = match change.commands(&state) {
+                Ok(parts) => parts,
+                Err(failure) => {
+                    results.insert(
+                        change.id().to_string(),
+                        json!({"code": failure.code, "error": failure.message}),
+                    );
+                    continue;
+                }
+            };
             let ids = uuids(parts.len())?;
             for ((kind, args), uuid) in parts.into_iter().zip(&ids) {
                 commands.push(json!({"type": kind, "uuid": uuid, "args": args}));
@@ -528,9 +540,12 @@ impl Context {
                 "These changes need more than 100 Todoist commands. Send fewer at a time.",
             ));
         }
-        let sync_reply = exchange(&client, &credential, &mut state, &commands)?;
+        let sync_reply = if commands.is_empty() {
+            Value::Null
+        } else {
+            exchange(&client, &credential, &mut state, &commands)?
+        };
         // One result per task: its first command that failed, else "ok".
-        let mut results = Map::new();
         for (id, ids) in planned {
             let outcome = ids
                 .iter()

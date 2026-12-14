@@ -6,6 +6,6 @@ crate native
 binary foamy-todoist-helper
 toolchain 1.99.1
 kit 0.20.0
-source 1851c20d00009dda4e68fc474e2c516fa8b3827737a0c1e764666981dffeec35
-c9edd414e2db44b1d2b2628dca934c157ab1771b0b1258cd0d384356d3b6e30c  bin/aarch64/foamy-todoist-helper
-5fb232bb4771c6a5706ff0ff76b453a8326b712e21b25a283cd0d6b907cddd70  bin/x86_64/foamy-todoist-helper
+source 9ef35be76c8423b90bb64e59c54a31144e5543266a794f07ba824065b0205f01
+ce7988ae6fe074bc6ee7ced12514a0e21bd20d31c20d7c2fd393b230c9c3fdfa  bin/aarch64/foamy-todoist-helper
+6eea24cbc48a0b7f3df279a76e2fb158209de9a259806c29d7dd10a6c69c3471  bin/x86_64/foamy-todoist-helper
