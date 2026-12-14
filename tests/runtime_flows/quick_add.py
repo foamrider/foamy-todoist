@@ -497,7 +497,8 @@ STEPS = r"""
       var tomorrowAction = shell.find(t4Row, "tomorrowAction");
       if (!check(shell.find(t4Row, "rowActions").visible && tomorrowAction.visible && !shell.find(t4Row, "taskTime").visible, "the cursor row: Tomorrow and the date menu in the time's place")) return;
       view.goTo(view.stopOf("t3"));
-      if (!check(!shell.find(rowOf("t3"), "rowActions").visible, "a repeating task has no actions")) return;
+      var t3Row = rowOf("t3");
+      if (!check(shell.find(t3Row, "rowActions").visible && shell.find(t3Row, "tomorrowAction").visible && shell.find(t3Row, "dateAction").visible, "a repeating task: Tomorrow and the date picker, for this occurrence")) return;
       view.goTo(view.stopOf("t4"));
       ev.mouseClick(tomorrowAction, tomorrowAction.width / 2, tomorrowAction.height / 2, Qt.LeftButton, Qt.NoModifier, -1);
       t4Row = rowOf("t4");
@@ -506,21 +507,30 @@ STEPS = r"""
       ev.mouseClick(t4Undo, t4Undo.width / 2, t4Undo.height / 2, Qt.LeftButton, Qt.NoModifier, -1);
       t4Row = rowOf("t4");
       if (!check(Object.keys(store.moves).length === 0 && !store.pending && shell.find(t4Row, "rowActions").visible && !shell.find(t4Row, "undo").visible, "Undo: the move is gone, nothing waits, the actions are back")) return;
-      // The menu of days (a click on the row's calendar): in the card, its
-      // picks move the task; d opens it from the keys.
+      // The date picker (a click on the row's calendar): in the card, its
+      // picks move the task; d opens it from the keys, the caret in its
+      // field; words there go to Todoist as the task's due string.
       view.goTo(view.stopOf("t4"));
       var dateAction = shell.find(t4Row, "dateAction");
       ev.mouseClick(dateAction, dateAction.width / 2, dateAction.height / 2, Qt.LeftButton, Qt.NoModifier, -1);
       var dayMenu = view.dateMenuItem;
-      if (!check(dayMenu.opened && dayMenu.overlayItem.parent === one.popup.cardItem && JSON.stringify(dayMenu.entries.filter(function(e) { return !e.separator; }).map(function(e) { return e.text; })) === JSON.stringify(["Today", "Tomorrow", "Next week", "No date"]) && view.blocked, "the date menu: in the card, Today, Tomorrow, Next week, No date")) return;
-      dayMenu.activate(dayMenu.entries.findIndex(function(e) { return e.text === "No date"; }));
+      var dayTexts = dayMenu.menu.entries.map(function(e) { return e.text; });
+      if (!check(dayMenu.opened && dayMenu.menu.overlayItem.parent !== one.popup.cardItem && dayMenu.menu.overlayItem.parent.parent === null && JSON.stringify(dayTexts) === JSON.stringify(["Today", "Tomorrow", "This weekend", "Next week", "No date"]) && view.blocked, "the date picker: a popover in the panel's window, Today, Tomorrow, This weekend, Next week, No date (" + JSON.stringify(dayTexts) + ")")) return;
+      dayMenu.menu.activate(dayMenu.menu.entries.findIndex(function(e) { return e.text === "No date"; }));
       t4Row = rowOf("t4");
       if (!check(!dayMenu.opened && store.moves.t4 === "" && shell.find(t4Row, "taskDate").text === "No date", "No date: the row says so, undoable")) return;
       store.undo("t4");
       view.focusList();
       view.cursor.emitTextKey(view, "d");
-      if (!check(dayMenu.opened && dayMenu.currentIndex === 0, "d opens the menu from the keys")) return;
+      if (!check(dayMenu.opened && dayMenu.field.inputActiveFocus && dayMenu.menu.currentIndex === -1, "d opens the picker from the keys, the caret in its field")) return;
       ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1);
+      view.cursor.emitTextKey(view, "d");
+      shell.put("reply-apply.json", JSON.stringify(Object.assign(shell.snapshot(), { results: { t4: "ok" } })));
+      for (var w1 of "fri") ev.keyClickChar(w1, Qt.NoModifier, -1);
+      ev.keyClick(Qt.Key_Return, Qt.NoModifier, -1);
+      var wordsJob = [store.current].concat(store.queue).find(function(job) { return !!job && !!job.extra && job.extra.update === "t4"; });
+      // (What it sent is checked in the next step, once the helper ran.)
+      if (!check(!dayMenu.opened && !!wordsJob && !Model.has(store.editorSaves, wordsJob.extra.request) && store.error === "", "words in the picker: a save of t4, its failure for the error line (" + JSON.stringify(wordsJob) + ")")) return;
       // T on an Overdue row: as the heading's Move to today; elsewhere nothing.
       view.goTo(view.stopOf("t4"));
       view.cursor.emitTextKey(view, "T", Qt.ShiftModifier);
@@ -547,7 +557,7 @@ STEPS = r"""
       // The undo window ends: one apply call, the time kept.
       shell.put("reply-apply.json", JSON.stringify(Object.assign(shell.snapshot(), { results: { t1: "ok", t2: "ok", t4: "ok" } })));
       store.flushCompletions();
-      var moveJob = [store.current].concat(store.queue).find(function(job) { return !!job && job.command === "apply"; });
+      var moveJob = [store.current].concat(store.queue).find(function(job) { return !!job && job.command === "apply" && !job.extra.update; });
       var moveInput = moveJob ? JSON.parse(moveJob.input) : null;
       var t4Raw = shell.snapshot().tasks.find(function(t) { return t.id === "t4"; }).due.date;
       if (!check(moveInput && JSON.stringify(moveInput.commands) === JSON.stringify([{ op: "due", id: "t1", date: shell.today }, { op: "due", id: "t2", date: shell.today }, { op: "due", id: "t4", date: Model.addDays(shell.today, 1) + t4Raw.slice(10) }]) && t4Raw.length > 10, "the moves go in one call; t4 keeps its time (" + (moveJob ? moveJob.input : "none") + ")")) return;
@@ -561,6 +571,8 @@ STEPS = r"""
       });
       break;
     case 17:
+      var wordsSent = shell.calls("apply").map(function(call) { return JSON.parse(call.slice("apply ".length)).commands; }).filter(function(commands) { return commands.length === 1 && commands[0].id === "t4" && commands[0].op === "update" && !commands[0].due_lang; });
+      if (!check(JSON.stringify(wordsSent) === JSON.stringify([[{ op: "update", id: "t4", due_string: "fri" }]]), "the picker's words went as t4's due string (" + JSON.stringify(wordsSent) + ")")) return;
       var ipcView = shell.ipcPanel.popup.bodyItem;
       var ipcHandler = shell.ipcPanel.data.find(function(item) { return item.target === "foamy.todoist" && item.enabled && typeof item.add === "function"; });
       if (!check(shell.ipcPanel.opened && ipcView.fieldOpen && ipcView.fieldFocused && !ipcView.searching, "IPC add opened the field, focused")) return;

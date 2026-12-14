@@ -2,7 +2,7 @@
 
 An Omarchy bar plugin for Todoist: the tasks left today in the bar, and a
 panel with your Inbox, Today, Upcoming and (in the Wide size) each of
-your projects. Add tasks with Todoist's own Quick Add syntax,
+your projects, with the icon you gave it in Todoist (else its #). Add tasks with Todoist's own Quick Add syntax,
 complete them with a click or Space, and change a task's text, date,
 deadline, project, priority, labels and description in the panel.
 
@@ -28,7 +28,16 @@ board and a details pane. The popup uses Small when the screen cannot fit Wide.
 - **Search** with `/`. Open a result to edit its task. Use `Ctrl+O` to open
   the task in Todoist.
 - **Complete** with the ring or Space. Move a task with `t` or the date
-  menu. Recurring tasks follow their rule. Edit the rule in the task details.
+  picker: its field starts with the date in Todoist's words (type over
+  them), or pick Today, Tomorrow, This weekend, Next week or No date, or a
+  day in the month. Under the month, **Time** opens a dialog to set the
+  task's time (× removes it), and **Repeat** a menu: every day, week (on
+  its weekday), weekday, month (on its day) or year (on its date), from the
+  task's date and time, or Custom… to type a rule. On a recurring task, the
+  month rings the next dates its rule gives (common rules, in English or
+  Norwegian; none for one the panel can't read), and a pick, a day, `t` or
+  the Week view's ‹ › move this occurrence and the rule stays; type a new rule in the field, or stop it repeating on the
+  date it has with Repeat's × (or Remove).
 - **Undo** a completion or move within four seconds of the last change.
   Closing the panel sends pending changes immediately. A refused change
   restores the task and shows the reason. If Todoist might have received a
@@ -78,15 +87,16 @@ accent tint and a bar at its start.
 | Space | a row | complete (again, or on a moved row: undo) |
 | Enter, e | a row | open the task in the editor (Wide: the caret in the details pane) |
 | Ctrl+O | a row | open the task in Todoist |
-| t | a row | move to tomorrow, keeping the time (not for recurring tasks) |
-| d | a row | the menu of days: Today, Tomorrow, Next week, No date |
+| t | a row | move to tomorrow, keeping the time (a recurring task: this occurrence) |
+| d | a row | the date picker: type a date, or ↓ to the quick picks and the month |
+| ↑ ↓, ← → | the date picker's month | a week, a day; PgUp/PgDn or [ ] a month, t today, Enter picks, ↑ in the first week back to the picks |
 | T | an Overdue row in Today | move all of Overdue to today, as **Move to today** |
 | / | the list | search |
 | ← → | the tabs | pick a view (Enter or Space shows it) |
 | ↑ ↓, Enter | the rail (Wide) | pick a view or project; ← from the list goes to the rail |
 | ↑ ↓ ← → | the Week view | move in a column, across columns |
 | Ctrl+← Ctrl+→ | the Week view | move the task a day earlier or later (also the card's ‹ and › buttons) |
-| Enter, Space | a value in the editor, or its project at the top | change it (a menu, or the date field) |
+| Enter, Space | a value in the editor, or its project at the top | change it (a menu, or the date picker for Date and Deadline) |
 | Esc | the editor's field | drop the change; with none, back to the list (the date field: close it) |
 | Tab, Shift+Tab | the list (Wide) | into the details pane (the task's fields, or the overview's parts); with neither, the next or previous panel |
 | Enter, Space | a part of the overview | what a click does |

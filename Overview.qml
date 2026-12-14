@@ -321,7 +321,7 @@ FocusScope {
               anchors.verticalCenter: parent.verticalCenter
               width: visible ? FoamyStyle.iconSize : 0
               height: FoamyStyle.iconSize
-              name: "hash"
+              name: sectionRow.modelData.icon || "hash"
               color: overview.roleColor(sectionRow.modelData.role)
             }
             PlainText {

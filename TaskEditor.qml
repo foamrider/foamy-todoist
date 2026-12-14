@@ -91,7 +91,7 @@ FocusScope {
     id: savedNoticeTimer
     interval: editor.savedNotice
   }
-  readonly property bool menuOpen: picker.opened
+  readonly property bool menuOpen: picker.opened || duePicker.opened || deadlinePicker.opened
   readonly property alias contentField: contentInput
   readonly property alias dueField: dueInput
   readonly property alias deadlineField: deadlineInput
@@ -99,6 +99,8 @@ FocusScope {
   readonly property alias backButton: pageBand.backButton
   // The one menu (project, priority or labels; one at a time).
   readonly property alias menu: picker
+  readonly property alias datePicker: duePicker
+  readonly property alias deadlineDatePicker: deadlinePicker
   readonly property alias ring: ringBox
   // Open in Todoist: in the page's band, or in the pane's header.
   readonly property Item openButton: pane ? paneOpen : pageOpen
@@ -402,6 +404,8 @@ FocusScope {
     shownGeneration = store.generation
     shownId = taskId
     picker.close()
+    duePicker.close()
+    deadlinePicker.close()
     opened = ""
     revertAll()
     descriptionWait.stop()
@@ -556,6 +560,7 @@ FocusScope {
     return (placeProject ? placeProject.name : "") + (section ? " › " + section.name : "")
   }
   readonly property color placeColor: roleColor(placeProject ? Model.colorRole(placeProject.color) : "muted")
+  readonly property string placeIcon: placeProject ? placeProject.icon : "hash"
   // The title at rest: as the list shows it (plain text), in the field's
   // place, while the field doesn't have the keys and holds neither an
   // unsaved change nor a failed save (those show the raw text). Only when
@@ -606,7 +611,7 @@ FocusScope {
     width: parent.width
     compactTitle: editor.placeLabel
     compactTitleAction: editor.base !== null
-    compactTitleIconName: "hash"
+    compactTitleIconName: editor.placeIcon
     compactTitleIconColor: editor.placeColor
     compactTitleAccessibleName: FoamyI18n.t("Project: %1", [editor.placeLabel])
     onCompactTitleActivated: function (keyboard) {
@@ -670,7 +675,7 @@ FocusScope {
     y: FoamyStyle.gapSmall
     width: Math.min(implicitWidth, room - paneHeadStatus.reserved)
     text: editor.placeLabel
-    iconName: "hash"
+    iconName: editor.placeIcon
     iconColor: editor.placeColor
     accessibleName: FoamyI18n.t("Project: %1", [editor.placeLabel])
     fontSize: FoamyStyle.font.body
@@ -1097,7 +1102,7 @@ FocusScope {
           addIcon: "target"
           error: editor.errorOf("deadline")
           pasteError: deadlineInput.pasteError
-          onActivated: editor.openField("deadline")
+          onActivated: editor.openDeadlinePicker()
           onRetry: editor.retry("deadline")
           ValueRow {
             id: deadlineRow
@@ -1382,6 +1387,8 @@ FocusScope {
   }
   function openMenu(anchor, entries, keyboard) {
     picker.close()
+    duePicker.close()
+    deadlinePicker.close()
     menuItems = entries.map(function (entry) {
       return menuEntry.createObject(editor, entry)
     })
@@ -1404,6 +1411,8 @@ FocusScope {
   }
   function closeMenus() {
     picker.close()
+    duePicker.close()
+    deadlinePicker.close()
     for (const item of [contentInput.editorItem, dueInput.editorItem, deadlineInput.editorItem, descriptionInput.editorItem]) {
       const textEditor = item as Controls.TextArea
       const contextMenu = textEditor ? textEditor.Controls.ContextMenu.menu : null
@@ -1428,7 +1437,7 @@ FocusScope {
       var project = editor.store.model.projects[option.projectId]
       return {
         text: option.label,
-        iconName: "hash",
+        iconName: project ? project.icon : "hash",
         iconColor: editor.roleColor(project ? Model.colorRole(project.color) : "muted"),
         checked: option.value === here,
         pick: function () {
@@ -1460,45 +1469,86 @@ FocusScope {
       })
     openMenu(anchor, entries, keyboard)
   }
-  // Date: the days a click moves the task to (as the list's menu: the
-  // time stays, TodoStore.move), then Type a date… for Todoist's words. A
-  // repeating task opens the field at once: its rule is changed in words.
+  // Date: the picker's days move the task (as the list's: the time stays,
+  // TodoStore.move); its field starts with Todoist's words for the date
+  // (none while a move waits: they'd name the old day). A repeating task's
+  // rule changes in words only (the picker dims its days).
   function openDateMenu(keyboard) {
     if (!task)
       return
-    // A repeating task, or one that can't take a move now (completed,
-    // sending): Todoist's words in the field.
-    if ((task.due && task.due.recurring) || !store.canMove(taskId))
+    // One that can't take a change now (completed, sending): the row's field.
+    if (!store.canMove(taskId))
       return openField("due")
-    // Its day as it stands (a pending move's): checked, so the keys start there.
-    var current = Model.has(store.shownMoves, taskId) ? store.shownMoves[taskId] : task.due ? task.due.day : ""
-    var day = function (text, iconName, value) {
-      return {
-        text: text,
-        iconName: iconName,
-        checked: value === current,
-        pick: function () {
-          // A typed draft (say a refused one) gives way to a pick that is
-          // taken.
-          if (editor.store.canMove(editor.taskId))
-            editor.revert("due")
-          editor.store.move(editor.taskId, value)
-        }
-      }
+    var words = dueMoved ? "" : dueInput.text
+    closeMenus()
+    duePicker.anchorItem = dueRow.visible ? dueRow : dueSection
+    duePicker.open(words)
+  }
+  function openDeadlinePicker() {
+    if (!task)
+      return
+    var typed = deadlineInput.text
+    closeMenus()
+    deadlinePicker.anchorItem = deadlineRow.visible ? deadlineRow : deadlineSection
+    deadlinePicker.open(typed)
+  }
+  // A date from a picker's field (Date's words) or a deadline, saved as if
+  // typed in the row's field: a refusal opens the field with the text and
+  // why.
+  function savePicked(key, text) {
+    inputOf(key).text = text
+    saveField(key)
+    if (errorOf(key) !== "")
+      openField(key)
+  }
+  // Its day as it stands (a pending move's): checked, its month shown.
+  readonly property string pickerDay: !task ? "" : Model.has(store.shownMoves, taskId) ? store.shownMoves[taskId] : task.due ? task.due.day : ""
+  DatePicker {
+    id: duePicker
+    objectName: "duePicker"
+    day: editor.pickerDay
+    repeating: !!editor.task && !!editor.task.due && editor.task.due.recurring
+    time: editor.task && editor.task.due ? editor.task.due.time : ""
+    rule: editor.task ? editor.task.dueString : ""
+    today: editor.store.today
+    // A pending move waits while the picker is open (it changes the move).
+    onAboutToOpen: editor.store.holdUndo(editor, true)
+    onClosed: editor.store.holdUndo(editor, false)
+    onChosen: function (day) {
+      // A typed draft (say a refused one) gives way to a pick that is taken.
+      if (editor.store.canMove(editor.taskId))
+        editor.revert("due")
+      editor.store.move(editor.taskId, day)
     }
-    var today = store.today
-    openMenu(dueRow.visible ? dueRow : dueSection, [day(FoamyI18n.t("Today"), "calendar", today), day(FoamyI18n.t("Tomorrow"), "sun", Model.addDays(today, 1)), day(FoamyI18n.t("Next week"), "calendar-range", Model.addDays(Model.weekEndOf(today, Qt.locale(FoamyI18n.formatLocale).firstDayOfWeek), 1)), day(FoamyI18n.t("No date"), "x", ""),
-      {
-        separator: true
-      },
-      {
-        text: FoamyI18n.t("Type a date…"),
-        iconName: "keyboard",
-        pick: function () {
-          editor.openField("due")
-        }
-      }
-    ], keyboard)
+    onTextSubmitted: function (text) {
+      editor.savePicked("due", text)
+    }
+    // A time set or removed, or a repeating task kept on its date: saved
+    // at once; a refusal shows under the date.
+    onTimeChosen: function (time) {
+      if (editor.task && editor.task.due && !repeating)
+        editor.store.saveDue(editor.taskId, Model.timedDate(editor.task, time))
+    }
+    onRepeatStopped: {
+      if (editor.task && editor.task.due)
+        editor.store.saveDue(editor.taskId, editor.task.dueDate)
+    }
+    onRuleChosen: function (rule) {
+      editor.store.saveRule(editor.taskId, rule)
+    }
+  }
+  DatePicker {
+    id: deadlinePicker
+    objectName: "deadlinePicker"
+    deadline: true
+    day: editor.task && editor.task.deadline ? editor.task.deadline : ""
+    today: editor.store.today
+    onChosen: function (day) {
+      editor.savePicked("deadline", day)
+    }
+    onTextSubmitted: function (text) {
+      editor.savePicked("deadline", text)
+    }
   }
   // P1…P4 (the API's 4…1), each with its flag.
   function openPriorityMenu(keyboard) {

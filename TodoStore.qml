@@ -247,11 +247,16 @@ QtObject {
         if (store.savingTask(id))
           held = true
         else if (store.model.byId[id]) {
-          moving.push({
+          const task = store.model.byId[id]
+          const command = {
             op: "due",
             id: id,
-            date: Model.movedDate(store.model.byId[id], op.day)
-          })
+            date: Model.movedDate(task, op.day)
+          }
+          // A repeating task moves one occurrence: its rule goes along.
+          if (op.day !== "" && task.due && task.due.recurring)
+            command.rule = task.dueString
+          moving.push(command)
           changes.set(id, {
             state: "moveSent",
             day: op.day
@@ -283,18 +288,12 @@ QtObject {
       })
     }
   }
-  // Why a move was refused, for the list's error line ("" when it wasn't).
-  function moveRefusal(id) {
-    var task = model.byId[id]
-    return task && task.due && task.due.recurring ? FoamyI18n.t("A repeating task can't be moved here: open it to change its date.") : ""
-  }
   // A move to `day` ("" for no date), undoable like a completion: the row
   // shows its new day at once, the change goes when the undo window ends.
-  // The time stays (Model.movedDate). A repeating task isn't moved: one
-  // occurrence's date isn't something the API describes; the error line
-  // says so. Returns whether the move was taken.
+  // The time stays (Model.movedDate); a repeating task keeps its rule (this
+  // occurrence moves). Returns whether the move was taken.
   // Whether a task can take a move now (not completed, sending, unknown,
-  // or moving already; a repeating one is refused with a reason, in move).
+  // or moving already).
   function canMove(id) {
     return signedIn && !!model.byId[id] && canChange(id)
   }
@@ -302,35 +301,21 @@ QtObject {
     var task = model.byId[id]
     if (!canMove(id))
       return false
-    var refusal = moveRefusal(id)
-    if (refusal !== "") {
-      error = refusal
-      return false
-    }
     var changes = new Map()
     placeMove(changes, task, day)
     changeOperations(changes)
     settleWindow()
     return true
   }
-  // Several tasks to one day (Overdue's Move to today), published once: a
-  // repeating task stays, and the error line says why.
+  // Several tasks to one day (Overdue's Move to today), published once.
   function moveAll(ids, day) {
     var changes = new Map()
-    var refused = ""
     ids.forEach(function (id) {
       var task = model.byId[id]
-      if (!task || !store.canChange(id))
-        return
-      var refusal = moveRefusal(id)
-      if (refusal !== "")
-        refused = refusal
-      else
+      if (task && store.canChange(id))
         placeMove(changes, task, day)
     })
     changeOperations(changes)
-    if (refused !== "")
-      error = refused
     settleWindow()
   }
   // Into `changes` (changeOperations): the move of `task` to `day`.
@@ -395,8 +380,6 @@ QtObject {
   // stands, never before today.
   function shiftDue(id, delta) {
     var task = model.byId[id]
-    if (task && task.due && task.due.recurring)
-      return move(id, task.due.day)
     var day = Model.shiftedDay(task, delta, today, Model.has(moves, id) ? moves[id] : "")
     return day !== "" && move(id, day)
   }
@@ -423,6 +406,46 @@ QtObject {
     })
     return request
   }
+  // The date picker's Time and Repeat chips: the task's date as Todoist's
+  // `due` date (a time set or removed; a repeating task's date without its
+  // rule), or a rule from the Repeat menu (English words, `due_lang` "en").
+  // A save like saveTask's, not an editor's: its failure is the task's move
+  // error (under its date).
+  function saveDue(id, date) {
+    if (typeof date !== "string")
+      return -1
+    return saveDate(id, {
+      op: "due",
+      id: id,
+      date: date
+    })
+  }
+  function saveRule(id, rule) {
+    if (typeof rule !== "string" || rule === "")
+      return -1
+    return saveDate(id, {
+      op: "update",
+      id: id,
+      due_string: rule,
+      due_lang: "en"
+    })
+  }
+  function saveDate(id, command) {
+    if (!signedIn || !Model.validId(id) || !model.byId[id])
+      return -1
+    clearMoveError(id)
+    undoMove(id)
+    var request = ++saveRequests
+    enqueue("apply", {
+      commands: [command]
+    }, {
+      update: id,
+      request: request,
+      description: null,
+      due: true
+    })
+    return request
+  }
   // The editor closed: its saves still in flight report to the error line.
   function releaseSaves(requests) {
     var owned = Object.assign({}, editorSaves)
@@ -444,7 +467,9 @@ QtObject {
       let rest = Object.assign({}, editorSaves)
       delete rest[request]
       editorSaves = rest
-    } else if (!ok && message !== "")
+    } else if (!ok && message !== "" && job.extra.due)
+      noteMoveErrors([job.extra.update], message)
+    else if (!ok && message !== "")
       error = message
     // A saved description is the one the editor compares with from now on.
     if (ok && job.extra.description !== null && description.id === job.extra.update)

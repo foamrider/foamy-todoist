@@ -188,6 +188,8 @@ function index(snapshot) {
       id: raw.id,
       name: raw.name,
       color: typeof raw.color === "string" ? raw.color : "charcoal",
+      // The Inbox has Todoist's tray, as the rail's Inbox row.
+      icon: raw.inbox === true ? "inbox" : projectIcon(raw.icon),
       parentId: validId(raw.parent_id) ? raw.parent_id : "",
       order: Number(raw.child_order) || 0,
       inbox: raw.inbox === true,
@@ -353,7 +355,7 @@ function suggestions(model, text, caret) {
   if (kind === "project")
     pool = Object.keys(model.projects).map(function (id) {
       var project = model.projects[id]
-      return { kind: "project", id: project.id, name: project.name, role: colorRole(project.color) }
+      return { kind: "project", id: project.id, name: project.name, role: colorRole(project.color), icon: project.icon }
     })
   else if (kind === "label")
     pool = (model.labels || []).map(function (label) {
@@ -705,6 +707,63 @@ function rowShowsDate(due, today, view, moved) {
   return !!due && (moved || view === "inbox" || view === "project" || view === "search" || due.day < today)
 }
 
+// A project's icon (the API's `icon`, Todoist's 49 names) as the kit's
+// FoamyIcon name; none, or a name Todoist added later, is the default "#".
+var PROJECT_ICONS = {
+  airplane: "plane",
+  apple: "apple",
+  basketball: "volleyball",
+  beach_umbrella: "umbrella",
+  birthday_cake: "cake",
+  book: "book",
+  briefcase: "briefcase",
+  broom: "brush-cleaning",
+  bullseye: "target",
+  calendar: "calendar",
+  chart_line_uptrend_xyaxis_in_square: "chart-line",
+  checkmark_line_3: "list-checks",
+  clock: "clock",
+  command_prompt: "square-terminal",
+  cup_and_heat_waves: "coffee",
+  diagram: "network",
+  document: "file-text",
+  dog: "dog",
+  dollarsign: "dollar-sign",
+  envelope: "mail",
+  face_smiling: "smile",
+  flag: "flag",
+  folder: "folder",
+  gift: "gift",
+  headset: "headset",
+  heart: "heart",
+  house: "house",
+  laboratory_flask: "flask-conical",
+  laptop: "laptop",
+  lightbulb: "lightbulb",
+  microphone: "mic",
+  moon: "moon",
+  paintbrush: "paintbrush",
+  paintpalette: "palette",
+  person: "user",
+  person_2: "users",
+  pills: "pill",
+  pin: "pin",
+  pizza: "pizza",
+  puzzlepiece_extension: "puzzle",
+  school_cap: "graduation-cap",
+  smartphone: "smartphone",
+  sofa: "sofa",
+  sparkles: "sparkles",
+  star: "star",
+  stethoscope: "stethoscope",
+  sun_max: "sun",
+  telescope: "telescope",
+  video: "video"
+}
+function projectIcon(name) {
+  return typeof name === "string" && has(PROJECT_ICONS, name) ? PROJECT_ICONS[name] : "hash"
+}
+
 function hasTaskDetails(task, due) {
   return task.deadline !== "" || task.labels.length > 0 || (!!due && due.recurring)
 }
@@ -764,6 +823,7 @@ function taskRow(model, entry, today, view, options) {
     detail: showDate || moved || showProject || !!person || hasTaskDetails(task, due),
     projectName: project ? project.name : "",
     projectRole: project ? colorRole(project.color) : "muted",
+    projectIcon: project ? project.icon : "hash",
     labels: task.labels,
     struck: isMarked(struck, task.id),
     // Its completion's outcome is unknown until the next snapshot.
@@ -888,6 +948,13 @@ function upcomingGroup(day, today, weekStart) {
 function weekEndOf(today, weekStart) {
   var start = ((Number(weekStart) % 7) + 7) % 7
   return addDays(today, 6 - (dayDate(today).getDay() - start + 7) % 7)
+}
+
+// The date picker's This weekend: the coming Saturday, Monday to Friday;
+// "" on a weekend day (Today and Tomorrow are the weekend then).
+function weekendDay(today) {
+  var weekday = dayDate(today).getDay()
+  return weekday === 0 || weekday === 6 ? "" : addDays(today, 6 - weekday)
 }
 
 // Upcoming: the folded Overdue row, then the groups in order, each with a
@@ -1024,7 +1091,7 @@ function weekColumn(key, entries) {
 // date, recurring (as `t`), or nothing would change.
 // `from`: the day it stands on now (a pending move's), else its due day.
 function shiftedDay(task, delta, today, from) {
-  if (!task || !task.due || task.due.recurring)
+  if (!task || !task.due)
     return ""
   var start = from || task.due.day
   var day = addDays(start, delta)
@@ -1056,6 +1123,197 @@ function movedDate(task, day) {
   var local = dayDate(day)
   local.setHours(task.due.minutes >= 0 ? Math.floor(task.due.minutes / 60) : 0, task.due.minutes >= 0 ? task.due.minutes % 60 : 0, 0, 0)
   return local.toISOString().slice(0, 19) + "Z"
+}
+
+// The date picker's Time chip: "9", "09", "9:30", "09.30" as "HH:MM" (a
+// day's time), null for anything else.
+function parseTime(text) {
+  var match = /^(\d{1,2})(?:[:.](\d{2}))?$/.exec(String(text).trim())
+  if (!match)
+    return null
+  var hours = Number(match[1])
+  var minutes = match[2] === undefined ? 0 : Number(match[2])
+  return hours <= 23 && minutes <= 59 ? pad(hours) + ":" + pad(minutes) : null
+}
+
+// The date `apply`'s `due` sends for the task's own day at `time` ("HH:MM";
+// "" makes it all-day): floating, or (a fixed zone, "…Z") as UTC.
+function timedDate(task, time) {
+  var day = task.due.day
+  if (time === "")
+    return day
+  var raw = task.dueDate || ""
+  if (!raw.endsWith("Z"))
+    return day + "T" + time + ":00"
+  var local = dayDate(day)
+  local.setHours(Number(time.slice(0, 2)), Number(time.slice(3, 5)), 0, 0)
+  return local.toISOString().slice(0, 19) + "Z"
+}
+
+// The date picker's Repeat menu: rules for a task on `day` at `time`
+// ("HH:MM", "" none), in English for Todoist to read whatever the
+// account's language (sent with `due_lang` "en"), each starting on that
+// day, so the task keeps its date: {daily, weekly, weekdays, monthly,
+// yearly}.
+var EN_WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
+var EN_MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+function ordinal(n) {
+  var tens = n % 100
+  var suffix = tens >= 11 && tens <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] || "th"
+  return n + suffix
+}
+function repeatRules(day, time) {
+  var date = dayDate(day)
+  var tail = (time !== "" ? " at " + time : "") + " starting " + date.getDate() + " " + EN_MONTHS[date.getMonth()] + " " + date.getFullYear()
+  var rule = function (words) {
+    return "every " + words + tail
+  }
+  return {
+    daily: rule("day"),
+    weekly: rule(EN_WEEKDAYS[date.getDay()]),
+    weekdays: rule("weekday"),
+    monthly: rule(ordinal(date.getDate())),
+    yearly: rule(date.getDate() + " " + EN_MONTHS[date.getMonth()])
+  }
+}
+
+// ---- a repeating task's next dates (the date picker's dashed rings) --------------
+// Todoist sends only the next date and the rule in words, so the dates
+// after it are read from the rule here, in English and Norwegian, for the
+// common rules: every day, weekday, week, weekdays by name, N days, weeks,
+// months or years, a day of the month, a date of the year. Anything else
+// (an end, "every other …" in Norwegian, several times a day, words not
+// listed) reads as nothing: no rings rather than wrong ones.
+var RULE_WEEKDAYS = {
+  sunday: 0, sun: 0, "søndag": 0, "søn": 0,
+  monday: 1, mon: 1, mandag: 1, man: 1,
+  tuesday: 2, tue: 2, tues: 2, tirsdag: 2, tir: 2,
+  wednesday: 3, wed: 3, onsdag: 3, ons: 3,
+  thursday: 4, thu: 4, thurs: 4, torsdag: 4, tor: 4,
+  friday: 5, fri: 5, fredag: 5, fre: 5,
+  saturday: 6, sat: 6, "lørdag": 6, "lør": 6
+}
+var RULE_UNITS = {
+  day: "day", days: "day", dag: "day", dager: "day",
+  week: "week", weeks: "week", uke: "week", uker: "week",
+  month: "month", months: "month", "måned": "month", "måneder": "month",
+  year: "year", years: "year", "år": "year"
+}
+var RULE_MONTHS = {
+  jan: 0, january: 0, januar: 0, feb: 1, february: 1, februar: 1, mar: 2, march: 2, mars: 2,
+  apr: 3, april: 3, may: 4, mai: 4, jun: 5, june: 5, juni: 5, jul: 6, july: 6, juli: 6,
+  aug: 7, august: 7, sep: 8, sept: 8, september: 8, oct: 9, october: 9, okt: 9, oktober: 9,
+  nov: 10, november: 10, dec: 11, december: 11, des: 11, desember: 11
+}
+var RULE_WORKDAYS = ["weekday", "workday", "ukedag", "arbeidsdag", "hverdag"]
+
+// The rule's body: what follows "every" / "hver", without its time and
+// start date; null when it has an end or isn't a rule.
+function ruleBody(rule) {
+  var match = /^(?:every|hver|hvert)!?\s+(.+)$/.exec(String(rule || "").toLowerCase().trim())
+  if (!match || /\b(?:ending|until|for|til|slutter)\b/.test(match[1]))
+    return null
+  return match[1]
+    .replace(/\s+(?:starting|starter|fra)\b.*$/, "")
+    .replace(/\s*\b(?:at|kl\.?|klokken)\s*\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)?/g, "")
+    .replace(/\s*\b\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)\b/g, "")
+    .replace(/\s*\b\d{1,2}:\d{2}\b/g, "")
+    .trim()
+}
+
+function unitRule(body) {
+  var match = /^(?:(\d{1,3})\.?\s+|(other)\s+)?([a-zæøå]+)$/.exec(body)
+  if (!match || !has(RULE_UNITS, match[3]))
+    return null
+  var n = match[2] ? 2 : match[1] ? Number(match[1]) : 1
+  return n >= 1 ? { unit: RULE_UNITS[match[3]], n: n } : null
+}
+
+function weekdaysRule(body) {
+  if (RULE_WORKDAYS.indexOf(body) >= 0)
+    return { unit: "weekdays", days: [1, 2, 3, 4, 5] }
+  var names = body.split(/\s*(?:,|\band\b|\bog\b|&)\s*/).filter(function (name) {
+    return name !== ""
+  })
+  if (!names.length || !names.every(function (name) {
+    return has(RULE_WEEKDAYS, name)
+  }))
+    return null
+  return { unit: "weekdays", days: names.map(function (name) {
+    return RULE_WEEKDAYS[name]
+  }) }
+}
+
+function dateRule(body) {
+  var monthly = /^(\d{1,2})(?:st|nd|rd|th|\.)?(?:\s+(?:of the month|i måneden))?$/.exec(body)
+  if (monthly)
+    return { unit: "month", n: 1, day: Number(monthly[1]) }
+  var dayFirst = /^(\d{1,2})\.?\s+([a-zæøå]+)$/.exec(body)
+  var monthFirst = /^([a-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?$/.exec(body)
+  var day = dayFirst ? dayFirst[1] : monthFirst ? monthFirst[2] : ""
+  var month = dayFirst ? dayFirst[2] : monthFirst ? monthFirst[1] : ""
+  return day !== "" && has(RULE_MONTHS, month) ? { unit: "year", n: 1, day: Number(day), month: RULE_MONTHS[month] } : null
+}
+
+// {unit: "day" | "week" | "month" | "year", n, day?, month?} or
+// {unit: "weekdays", days}, or null.
+function readRule(rule) {
+  var body = ruleBody(rule)
+  if (!body)
+    return null
+  return unitRule(body) || weekdaysRule(body) || dateRule(body)
+}
+
+// A monthly or yearly rule's `k`th date from `from`'s month (k = 0 is that
+// month, or that year): on the rule's day (else `from`'s), the month's last
+// day when it is shorter; a yearly rule with a date keeps its month.
+function calendarStep(read, from, k) {
+  var date = dayDate(from)
+  var year = date.getFullYear()
+  var month = date.getMonth()
+  if (read.unit === "month")
+    month += read.n * k
+  else {
+    year += read.n * k
+    if (read.month !== undefined)
+      month = read.month
+  }
+  var first = new Date(year, month, 1, 12)
+  var last = new Date(first.getFullYear(), first.getMonth() + 1, 0, 12).getDate()
+  first.setDate(Math.min(read.day || date.getDate(), last))
+  return dayKey(first)
+}
+
+function nextByRule(read, from, k) {
+  if (read.unit === "day")
+    return addDays(from, read.n * k)
+  if (read.unit === "week")
+    return addDays(from, 7 * read.n * k)
+  return calendarStep(read, from, k)
+}
+
+// The dates a repeating task's `rule` gives after `from` (its next date,
+// maybe moved off the rule), up to `until` (keys), at most 500; [] for a
+// rule it can't read.
+function ruleDates(rule, from, until) {
+  var read = readRule(rule)
+  var out = []
+  if (!read || !validDate(from) || !validDate(until))
+    return out
+  if (read.unit === "weekdays") {
+    for (var day = addDays(from, 1); day <= until && out.length < 500; day = addDays(day, 1))
+      if (read.days.indexOf(dayDate(day).getDay()) >= 0)
+        out.push(day)
+    return out
+  }
+  for (var k = 0; out.length < 500; k++) {
+    var next = nextByRule(read, from, k)
+    if (next > until)
+      break
+    if (next > from)
+      out.push(next)
+  }
+  return out
 }
 
 // ---- the overview (Wide's pane while no task is selected) -------------------------
@@ -1350,7 +1608,7 @@ function listOverview(model, view, today, options) {
   }).sort(function (a, b) {
     return a.order - b.order || compare(a.name, b.name) || compare(a.id, b.id)
   }).map(function (project) {
-    return { kind: "project", id: project.id, name: project.name, role: colorRole(project.color), count: (has(counts, project.id) && counts[project.id]) || 0 }
+    return { kind: "project", id: project.id, name: project.name, role: colorRole(project.color), icon: project.icon, count: (has(counts, project.id) && counts[project.id]) || 0 }
   })
   if (sections.length || children.length)
     out.sections = (bySection[""] ? [{ kind: "section", id: "", name: "", count: bySection[""] }] : []).concat(sections, children)
@@ -1620,7 +1878,7 @@ function searchRows(model, query, today, options) {
     var list = byProject[id]
     if (!list)
       return
-    out.push(header("project:" + id, model.projects[id].name, list.length, { projectRole: colorRole(model.projects[id].color) }))
+    out.push(header("project:" + id, model.projects[id].name, list.length, { projectRole: colorRole(model.projects[id].color), projectIcon: model.projects[id].icon }))
     projectGroups(model, id, list).forEach(function (group) {
       group.entries.forEach(function (entry) {
         out.push(taskRow(model, { task: entry.task, depth: 0 }, today, "search", options))
@@ -1644,13 +1902,14 @@ function emptyText(view, truncated) {
   return truncated ? TRUNCATED_TEXT : EMPTY_TEXTS[view] || EMPTY_TEXTS.project
 }
 
-// The rail's project rows: {id, name, role, depth, count}.
+// The rail's project rows: {id, name, role, icon, depth, count}.
 function railProjects(model, projectCounts) {
   return projectTree(model).map(function (entry) {
     return {
       id: entry.project.id,
       name: entry.project.name,
       role: colorRole(entry.project.color),
+      icon: entry.project.icon,
       depth: entry.depth,
       count: (projectCounts && projectCounts[entry.project.id]) || 0
     }
@@ -1753,5 +2012,5 @@ if (typeof module !== "undefined")
     TRUNCATED_TEXT, EMPTY_TEXTS, emptyText, suggestions, applySuggestion, suggestionTyped, typedAfter, weekDayHeading,
     upcomingGroup, upcomingHeading, trailingDay, UPCOMING_KEYS, detailDate, DETAIL_KEYS, openArgv, DEFAULT_RETRY_SECONDS, retryDelayMs, freshSnapshot, withAddedTask, operationViews,
     MAX_TEXT, quickAddTokens, quickAddRuns, PLACEHOLDER_KEYS, addPlaceholder, dueWords, dayWords, dayRole, weekColumns, shiftedDay, capitalized, dayDate,
-    weekEndOf, searchWords, matchRuns, movedDue, movedDate, FOLD_BEFORE, FOLD_FROM, BLOCK_MINUTES, timelineRows, timelineAt, MAX_LANES, WHEN_KEYS, todayOverview, listOverview, upcomingOverview, overview, AHEAD_KEYS, aheadText
+    weekEndOf, weekendDay, projectIcon, PROJECT_ICONS, repeatRules, readRule, ruleDates, parseTime, timedDate, searchWords, matchRuns, movedDue, movedDate, FOLD_BEFORE, FOLD_FROM, BLOCK_MINUTES, timelineRows, timelineAt, MAX_LANES, WHEN_KEYS, todayOverview, listOverview, upcomingOverview, overview, AHEAD_KEYS, aheadText
   }

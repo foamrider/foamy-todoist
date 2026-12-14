@@ -34,8 +34,8 @@ function snapshot(today) {
       { id: "inbox", name: "Inbox", color: "charcoal", parent_id: null, child_order: 0, inbox: true },
       { id: "work", name: "Work", color: "blue", parent_id: null, child_order: 1, inbox: false },
       { id: "launch", name: "Launch", color: "orange", parent_id: "work", child_order: 1, inbox: false, shared: true },
-      { id: "home", name: "Home", color: "green", parent_id: null, child_order: 2, inbox: false },
-      { id: "reading", name: "Reading list", color: "grape", parent_id: null, child_order: 3, inbox: false }
+      { id: "home", name: "Home", color: "green", icon: "house", parent_id: null, child_order: 2, inbox: false },
+      { id: "reading", name: "Reading list", color: "grape", icon: "book", parent_id: null, child_order: 3, inbox: false }
     ],
     sections: [
       { id: "s-review", project_id: "work", name: "Review", section_order: 1 },
