@@ -1,4 +1,4 @@
-// foamy-kit 0.20.0 c9ec9e7a6c4e7299ced17a461d116d921678feefca276798578e6b3532256af1 — do not edit; change foamy-kit and run sync
+// foamy-kit 0.20.0 1a8018c01f9d451bea63e73c4f90d5af9df052879700d11f155c27317885b8a0 — do not edit; change foamy-kit and run sync
 import QtQuick
 import qs.Commons as Commons
 import "FoamyCalendar.js" as Calendar
@@ -77,7 +77,7 @@ QtObject {
   property int _viewMonth: 0
 
   function open(text) {
-    if (!anchorItem)
+    if (!anchorItem || menuImpl.opened)
       return
     var shown = Calendar.parseKey(selectedKey) || Calendar.parseKey(todayKey)
     var now = new Date()
@@ -190,6 +190,11 @@ QtObject {
           root._fromField()
         } else if (event.key === Qt.Key_Up)
           event.accepted = true
+        else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+          // The field would pass the keys on, behind the open picker.
+          event.accepted = true
+          root.close()
+        }
       }
     }
     Rectangle {
@@ -222,7 +227,8 @@ QtObject {
       selectedKey: root.selectedKey
       ringedKeys: root.ringedKeys
       keyNavigation: true
-      exitAtTop: true
+      // Up out of the month only to somewhere: a pick or the field.
+      exitAtTop: root._hasField || menuImpl.entries.some((entry, i) => menuImpl.selectable(i))
       exitAtBottom: root.chips.some(chip => chip.enabled !== false)
       onMonthRequested: function (year, month) {
         root._viewYear = year
@@ -234,7 +240,7 @@ QtObject {
       onLeftBottom: root._focusChip(0, 1)
       onLeftTop: {
         monthGrid.clearCursor()
-        if (menuImpl.entries.length > 0)
+        if (menuImpl.entries.some((entry, i) => menuImpl.selectable(i)))
           menuImpl.focusEntries(1)
         else
           root._toField()
