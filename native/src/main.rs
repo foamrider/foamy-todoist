@@ -125,6 +125,8 @@
 //!   When the follow-up Sync failed, the reply also has `"stale":true`
 //!   (the snapshot is the cache plus the new task, not a fresh read),
 //!   `"warning_code"` and, for `RATE_LIMITED`, `"retry_after"`.
+//! - `apply` with every change refused before sending sends nothing: the
+//!   reply has the results and `"stale":true` (the cache, not a fresh read).
 //! - `apply` and `add` also report a cache that can't be saved as `warning`:
 //!   the change is made in Todoist and the next sync brings it.
 //! - `task` reads one open task with `GET /tasks/{id}` (for the editor's

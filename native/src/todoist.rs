@@ -540,11 +540,15 @@ impl Context {
                 "These changes need more than 100 Todoist commands. Send fewer at a time.",
             ));
         }
-        let sync_reply = if commands.is_empty() {
-            Value::Null
-        } else {
-            exchange(&client, &credential, &mut state, &commands)?
-        };
+        // All refused: nothing goes to Todoist, and the snapshot is the
+        // cache, not a fresh read (the panel keeps its own).
+        if commands.is_empty() {
+            let mut out = reply(&state);
+            out["results"] = Value::Object(results);
+            out["stale"] = json!(true);
+            return Ok(out);
+        }
+        let sync_reply = exchange(&client, &credential, &mut state, &commands)?;
         // One result per task: its first command that failed, else "ok".
         for (id, ids) in planned {
             let outcome = ids

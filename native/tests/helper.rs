@@ -683,6 +683,20 @@ fn a_moved_occurrence_keeps_its_rule_across_runs() {
             json!(["item_close", {"id": "T3"}])
         ]
     );
+    // T2's move alone: refused, nothing sent (no server), the cache as it
+    // was and the reply stale, so the panel keeps its own list.
+    let cached = fs::read(home.cache()).unwrap();
+    let input = json!({"expected_account":"1","commands": [
+        {"op": "due", "id": "T2", "date": "2026-12-15T09:00:00", "keep_rule": true}
+    ]});
+    let (reply, _) = home.run("apply", &input.to_string(), &closed());
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["stale"], true, "{reply}");
+    assert_eq!(
+        reply["results"]["T2"]["code"], "INVALID_ARGUMENT",
+        "{reply}"
+    );
+    assert_eq!(fs::read(home.cache()).unwrap(), cached, "the cache changed");
 }
 
 #[test]
