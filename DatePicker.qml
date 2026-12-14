@@ -26,6 +26,12 @@ FoamyDatePicker {
 
   property bool deadline: false
   property bool repeating: false
+  // A change of this task's date is on its way: the chips wait for it (they
+  // build on the date it will have).
+  property bool busy: false
+  // A date fixed to a time zone ("…Z"): the Repeat presets, words in the
+  // local time, would make it floating; Custom… stays.
+  property bool fixedZone: false
   // The task's time ("HH:MM", "" none) and, repeating, its rule in words.
   property string time: ""
   property string rule: ""
@@ -53,7 +59,7 @@ FoamyDatePicker {
     if (!repeating || day === "")
       return out
     var weeks = grid.weeks
-    Model.ruleDates(rule, day, weeks[weeks.length - 1].days[6].key).forEach(function (key) {
+    Model.ruleDates(rule, day, weeks[0].days[0].key, weeks[weeks.length - 1].days[6].key).forEach(function (key) {
       out[key] = true
     })
     return out
@@ -71,7 +77,7 @@ FoamyDatePicker {
         key: "time",
         iconName: "clock",
         text: time !== "" ? time : FoamyI18n.t("Time"),
-        enabled: !repeating,
+        enabled: !repeating && !busy,
         removeTooltip: time !== "" ? FoamyI18n.t("Remove time") : ""
       }
     ]
@@ -79,6 +85,7 @@ FoamyDatePicker {
       key: "repeat",
       iconName: "repeat",
       text: repeating ? rule : FoamyI18n.t("Repeat"),
+      enabled: !busy,
       removeTooltip: repeating ? FoamyI18n.t("Stop repeating") : ""
     })
     return out
@@ -146,12 +153,19 @@ FoamyDatePicker {
           objectName: "timeInput"
           width: parent.width - timeLabel.width - parent.spacing
           height: FoamyStyle.controlHeight
-          placeholderText: "HH:MM"
+          placeholderText: FoamyI18n.t("HH:MM")
           maximumLength: 5
           translate: FoamyI18n.t
           Accessible.name: FoamyI18n.t("Time")
           onTextEdited: timeError.text = ""
           onAccepted: root.applyTime()
+          // Tab would pass the keys on, behind the open dialog.
+          onKeyPressed: function (event) {
+            if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+              event.accepted = true
+              timeDialog.close()
+            }
+          }
         }
       }
       PlainText {
@@ -195,30 +209,35 @@ FoamyDatePicker {
     menuWidth: FoamyStyle.menuWidth + FoamyStyle.gapLarge * 4
     FoamyMenuItem {
       objectName: "repeatDaily"
+      visible: !root.fixedZone
       text: FoamyI18n.t("Every day")
       iconName: "repeat"
       onTriggered: root.pickRule(root.rules.daily)
     }
     FoamyMenuItem {
       objectName: "repeatWeekly"
+      visible: !root.fixedZone
       text: FoamyI18n.t("Every week on %1", [root.locale.dayName(root.dayDate.getDay(), Locale.LongFormat)])
       iconName: "repeat"
       onTriggered: root.pickRule(root.rules.weekly)
     }
     FoamyMenuItem {
       objectName: "repeatWeekdays"
+      visible: !root.fixedZone
       text: FoamyI18n.t("Every weekday (Mon–Fri)")
       iconName: "repeat"
       onTriggered: root.pickRule(root.rules.weekdays)
     }
     FoamyMenuItem {
       objectName: "repeatMonthly"
+      visible: !root.fixedZone
       text: FoamyI18n.t("Every month on day %1", [FoamyI18n.number(root.dayDate.getDate())])
       iconName: "repeat"
       onTriggered: root.pickRule(root.rules.monthly)
     }
     FoamyMenuItem {
       objectName: "repeatYearly"
+      visible: !root.fixedZone
       text: FoamyI18n.t("Every year on %1", [root.dayDate.toLocaleDateString(root.locale, FoamyI18n.t("d MMMM"))])
       iconName: "repeat"
       onTriggered: root.pickRule(root.rules.yearly)

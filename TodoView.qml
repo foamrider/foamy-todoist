@@ -461,8 +461,8 @@ PanelKeyCatcher {
   // The date picker for a task (a row's date action, or `d` on the cursor
   // row): the quick picks and the month move it, undoable (TodoStore.move);
   // the field, which starts with Todoist's words for the date, sends new
-  // ones. A repeating task changes in words only. A refused change shows on
-  // the error line.
+  // ones. A repeating task's days move this occurrence. A refused change
+  // shows on the error line.
   property string dateMenuTask: ""
   readonly property alias dateMenuItem: datePicker
   function openDateMenu(id, anchor, keyboard) {
@@ -493,6 +493,7 @@ PanelKeyCatcher {
     if (!result.fields)
       return
     store.undoMove(id)
+    store.clearMoveError(id)
     var request = store.saveTask(id, result.fields)
     if (request >= 0)
       store.releaseSaves([request])
@@ -509,6 +510,8 @@ PanelKeyCatcher {
     }
     readonly property var task: root.store.model.byId[root.dateMenuTask] || null
     repeating: !!task && !!task.due && task.due.recurring
+    busy: !!task && root.store.savingTask(task.id)
+    fixedZone: !!task && task.dueDate.endsWith("Z")
     time: task && task.due ? task.due.time : ""
     rule: task ? task.dueString : ""
     today: root.store.today
@@ -524,13 +527,9 @@ PanelKeyCatcher {
     // A time set or removed, or a repeating task kept on its date: saved at
     // once; a refusal is the row's move error.
     onTimeChosen: function (time) {
-      if (task && task.due && !repeating)
-        root.store.saveDue(task.id, Model.timedDate(task, time))
+      root.store.saveTime(root.dateMenuTask, datePicker.day, time)
     }
-    onRepeatStopped: {
-      if (task && task.due)
-        root.store.saveDue(task.id, task.dueDate)
-    }
+    onRepeatStopped: root.store.stopRepeating(root.dateMenuTask, datePicker.day)
     onRuleChosen: function (rule) {
       if (task)
         root.store.saveRule(task.id, rule)

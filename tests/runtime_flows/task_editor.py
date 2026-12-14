@@ -659,11 +659,20 @@ STEPS = r"""
       // go to what is drawn).
       view.openTask("t4", true);
       var pageEditor = view.editor;
-      // The card has grown to the page (a menu opened while it grows
-      // would grow it for room the page is about to have).
+      // The card has settled at the page's height: a menu opened while it
+      // still grows would grow it for room the page is about to have. Its
+      // height the same over several polls, at least the body's.
       var cardOf = function(item) { while (item && !("borderSpec" in item && "contentBottomInset" in item)) item = item.parent; return item; };
       var bodyOf = function(item) { while (item && !("foamyMenuReserve" in item)) item = item.parent; return item; };
-      wait.waitFor(function() { var card = cardOf(pageEditor), body = bodyOf(pageEditor); return view.pageShown && pageEditor.taskId === "t4" && pageEditor.mode === "page" && !!card && !!body && card.height + 0.5 >= body.height; }, 3000, function(shown) {
+      var settled = { height: -1, polls: 0 };
+      wait.waitFor(function() {
+        var card = cardOf(pageEditor), body = bodyOf(pageEditor);
+        if (!view.pageShown || pageEditor.taskId !== "t4" || pageEditor.mode !== "page" || !card || !body || card.height + 0.5 < body.height)
+          return false;
+        settled.polls = Math.abs(card.height - settled.height) < 0.5 ? settled.polls + 1 : 0;
+        settled.height = card.height;
+        return settled.polls >= 5;
+      }, 5000, function(shown) {
       if (!check(shown, "Small's page shows t4 (" + JSON.stringify([view.pageShown, pageEditor.taskId, pageEditor.mode]) + ")")) return;
       shell.afterFrame(pageEditor, function() {
       // The project: the band's title is the place, the Project control (no

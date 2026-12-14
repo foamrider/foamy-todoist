@@ -78,11 +78,13 @@ test("the date picker's Time chip: a time read, and the task's day at it", () =>
   for (const [text, time] of [['9', '09:00'], ['09:30', '09:30'], ['9.05', '09:05'], [' 23:59 ', '23:59'], ['24', null], ['9:60', null], ['9:5', null], ['kl 9', null], ['', null]])
     assert.equal(Model.parseTime(text), time, JSON.stringify(text));
   const floating = { due: { day: '2026-12-18' }, dueDate: '2026-12-18T14:00:00' };
-  assert.equal(Model.timedDate(floating, '09:30'), '2026-12-18T09:30:00');
-  assert.equal(Model.timedDate(floating, ''), '2026-12-18');
-  assert.equal(Model.timedDate({ due: { day: '2026-12-18' }, dueDate: '2026-12-18' }, '07:00'), '2026-12-18T07:00:00');
+  assert.equal(Model.timedDate(floating, '2026-12-18', '09:30'), '2026-12-18T09:30:00');
+  assert.equal(Model.timedDate(floating, '2026-12-18', ''), '2026-12-18');
+  // The day the picker shows (a waiting move's), not the task's own.
+  assert.equal(Model.timedDate(floating, '2026-12-20', '09:30'), '2026-12-20T09:30:00');
+  assert.equal(Model.timedDate({ due: null, dueDate: '' }, '2026-12-19', '07:00'), '2026-12-19T07:00:00', 'a task without a date');
   // A fixed zone stays one: the local time as UTC (Oslo is UTC+1 in December).
-  assert.equal(Model.timedDate({ due: { day: '2026-12-18' }, dueDate: '2026-12-18T13:00:00Z' }, '09:30'), '2026-12-18T08:30:00Z');
+  assert.equal(Model.timedDate({ due: { day: '2026-12-18' }, dueDate: '2026-12-18T13:00:00Z' }, '2026-12-18', '09:30'), '2026-12-18T08:30:00Z');
 });
 
 test("a project's icon: Todoist's 49 names as kit icons, else the #", () => {
@@ -93,7 +95,10 @@ test("a project's icon: Todoist's 49 names as kit icons, else the #", () => {
   for (const none of [null, undefined, '', 'a_name_added_later', 'constructor', 7]) assert.equal(Model.projectIcon(none), 'hash', String(none));
   // Each is an icon the kit's FoamyIcon draws (else it would draw nothing).
   const icons = require('fs').readFileSync(require('path').join(__dirname, '..', 'kit', 'FoamyIcon.qml'), 'utf8');
-  for (const name of Object.values(Model.PROJECT_ICONS).concat(['hash'])) assert.ok(icons.includes('"' + name + '":'), name);
+  for (const name of Object.values(Model.PROJECT_ICONS).concat(['hash'])) {
+    const drawn = new RegExp('"' + name + '": "([^"\\\\]|\\\\.)*<(path|circle|rect|line|polyline|polygon|ellipse) ').test(icons);
+    assert.ok(drawn, name + ' has artwork in FoamyIcon');
+  }
   const model = Model.index({ projects: [{ id: 'p1', name: 'Jobb', color: 'orange', icon: 'briefcase' }, { id: 'p2', name: 'Huskeliste', color: 'green', icon: null }, { id: 'p3', name: 'Inbox', inbox: true, icon: null }], items: [] });
   assert.deepEqual([model.projects.p1.icon, model.projects.p2.icon, model.projects.p3.icon], ['briefcase', 'hash', 'inbox']);
 });
@@ -113,7 +118,8 @@ test("the Repeat menu's rules: English, from the task's day and time, starting t
 
 test("a repeating task's next dates, read from its rule in English or Norwegian", () => {
   // From Tuesday 15 December 2026 (an occurrence moved off a Monday rule).
-  const dates = (rule, until = '2027-01-10') => Model.ruleDates(rule, '2026-12-15', until).join(' ');
+  // The shown weeks: 30 November 2026 to 10 January 2027.
+  const dates = (rule, until = '2027-01-10') => Model.ruleDates(rule, '2026-12-15', '2026-11-30', until).join(' ');
   const table = [
     ['hver mandag kl 9', '2026-12-21 2026-12-28 2027-01-04'],
     ['every monday at 09:00 starting 21 dec 2026', '2026-12-21 2026-12-28 2027-01-04'],
@@ -129,13 +135,19 @@ test("a repeating task's next dates, read from its rule in English or Norwegian"
     ['hver 21. desember', '2026-12-21'],
     ['every month', '2027-01-15', '2027-02-14'],
     ['every 31st', '2026-12-31 2027-01-31 2027-02-28', '2027-03-01'],
-    ['every! week', '2026-12-22 2026-12-29 2027-01-05'],
+    // A start date: from it when later, else from the next date.
+    ['every day starting 25 dec 2026', '2026-12-25 2026-12-26 2026-12-27 2026-12-28 2026-12-29 2026-12-30 2026-12-31 2027-01-01 2027-01-02 2027-01-03 2027-01-04 2027-01-05 2027-01-06 2027-01-07 2027-01-08 2027-01-09 2027-01-10'],
+    ['every 2 weeks starting dec 1, 2026', '2026-12-29'],
   ];
   for (const [rule, want, until] of table) assert.equal(dates(rule, until), want, rule);
   // An end, words it doesn't know, several times a day: no dates, not wrong ones.
-  for (const rule of ['every day until dec 31', 'every day for 3 weeks', 'hver tredje dag', 'every 3rd friday', 'every hour', 'every 12 hours starting at 9pm', 'tomorrow', '', null])
+  // From completion, a start date it can't read, a day no month has.
+  for (const rule of ['every day until dec 31', 'every day for 3 weeks', 'hver tredje dag', 'every 3rd friday', 'every hour', 'every 12 hours starting at 9pm', 'every! week', 'every day starting next week', 'every 32nd', 'every 0', 'every feb 31', 'tomorrow', '', null])
     assert.equal(dates(rule), '', String(rule));
-  assert.equal(Model.ruleDates('every day', '2026-12-15', '2030-01-01').length, 500, 'at most 500');
+  // A task due long ago still rings the shown weeks, its series kept.
+  assert.equal(Model.ruleDates('every day', '2024-12-01', '2026-11-30', '2026-12-03').join(' '), '2026-11-30 2026-12-01 2026-12-02 2026-12-03');
+  assert.equal(Model.ruleDates('every 2 weeks', '2024-12-02', '2026-11-30', '2027-01-10').join(' '), '2026-11-30 2026-12-14 2026-12-28');
+  assert.equal(Model.ruleDates('every 21st', '2024-12-21', '2026-11-30', '2027-01-10').join(' '), '2026-12-21');
 });
 
 test('the next local midnight, also on the night the clocks change', () => {

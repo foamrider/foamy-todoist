@@ -253,9 +253,10 @@ QtObject {
             id: id,
             date: Model.movedDate(task, op.day)
           }
-          // A repeating task moves one occurrence: its rule goes along.
+          // A repeating task moves one occurrence: the helper sends its
+          // rule and language along, from its cache.
           if (op.day !== "" && task.due && task.due.recurring)
-            command.rule = task.dueString
+            command.keep_rule = true
           moving.push(command)
           changes.set(id, {
             state: "moveSent",
@@ -411,6 +412,22 @@ QtObject {
   // rule), or a rule from the Repeat menu (English words, `due_lang` "en").
   // A save like saveTask's, not an editor's: its failure is the task's move
   // error (under its date).
+  // The Time chip: the task on `day` (the day the picker shows, a waiting
+  // move's) at `time` ("HH:MM", "" none).
+  function saveTime(id, day, time) {
+    var task = model.byId[id]
+    if (!task || !Model.validDate(day))
+      return -1
+    return saveDue(id, Model.timedDate(task, day, time))
+  }
+  // The Repeat chip's × and Remove: the task on `day` (as saveTime), its
+  // time kept, no longer repeating.
+  function stopRepeating(id, day) {
+    var task = model.byId[id]
+    if (!task || !Model.validDate(day))
+      return -1
+    return saveDue(id, Model.movedDate(task, day))
+  }
   function saveDue(id, date) {
     if (typeof date !== "string")
       return -1
@@ -467,10 +484,13 @@ QtObject {
       let rest = Object.assign({}, editorSaves)
       delete rest[request]
       editorSaves = rest
-    } else if (!ok && message !== "" && job.extra.due)
-      noteMoveErrors([job.extra.update], message)
-    else if (!ok && message !== "")
+    } else if (!ok && message !== "") {
+      // A chip's change: under the task's date in the editor, and on the
+      // list's line, where the picker was.
+      if (job.extra.due)
+        noteMoveErrors([job.extra.update], message)
       error = message
+    }
     // A saved description is the one the editor compares with from now on.
     if (ok && job.extra.description !== null && description.id === job.extra.update)
       description = Object.assign({}, description, {

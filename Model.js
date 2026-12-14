@@ -1087,8 +1087,8 @@ function weekColumn(key, entries) {
 }
 
 // Ctrl+←/→ in the Week view: the task's day moved by `delta` days, never
-// before today (an overdue task lands on today); "" when it can't move: no
-// date, recurring (as `t`), or nothing would change.
+// before today (an overdue task lands on today; a recurring one moves this
+// occurrence); "" when it can't move: no date, or nothing would change.
 // `from`: the day it stands on now (a pending move's), else its due day.
 function shiftedDay(task, delta, today, from) {
   if (!task || !task.due)
@@ -1136,10 +1136,11 @@ function parseTime(text) {
   return hours <= 23 && minutes <= 59 ? pad(hours) + ":" + pad(minutes) : null
 }
 
-// The date `apply`'s `due` sends for the task's own day at `time` ("HH:MM";
-// "" makes it all-day): floating, or (a fixed zone, "…Z") as UTC.
-function timedDate(task, time) {
-  var day = task.due.day
+// The date `apply`'s `due` sends for the task on `day` (the one the date
+// picker shows: a waiting move's) at `time` ("HH:MM"; "" makes it all-day):
+// floating, or (a fixed zone, "…Z") as UTC. A task without a date is
+// floating.
+function timedDate(task, day, time) {
   if (time === "")
     return day
   var raw = task.dueDate || ""
@@ -1181,9 +1182,11 @@ function repeatRules(day, time) {
 // Todoist sends only the next date and the rule in words, so the dates
 // after it are read from the rule here, in English and Norwegian, for the
 // common rules: every day, weekday, week, weekdays by name, N days, weeks,
-// months or years, a day of the month, a date of the year. Anything else
-// (an end, "every other …" in Norwegian, several times a day, words not
-// listed) reads as nothing: no rings rather than wrong ones.
+// months or years, a day of the month, a date of the year, each with a
+// start date it may have. Anything else (an end, "every!" counting from
+// completion, "every other …" in Norwegian, several times a day, a day no
+// month has, words not listed) reads as nothing: no rings rather than
+// wrong ones.
 var RULE_WEEKDAYS = {
   sunday: 0, sun: 0, "søndag": 0, "søn": 0,
   monday: 1, mon: 1, mandag: 1, man: 1,
@@ -1206,19 +1209,38 @@ var RULE_MONTHS = {
   nov: 10, november: 10, dec: 11, december: 11, des: 11, desember: 11
 }
 var RULE_WORKDAYS = ["weekday", "workday", "ukedag", "arbeidsdag", "hverdag"]
+// Days in each month, February's 29 (a yearly date on it is one).
+var MONTH_DAYS = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
 
-// The rule's body: what follows "every" / "hver", without its time and
-// start date; null when it has an end or isn't a rule.
-function ruleBody(rule) {
-  var match = /^(?:every|hver|hvert)!?\s+(.+)$/.exec(String(rule || "").toLowerCase().trim())
+// A date in a rule: "21 dec 2026", "21. desember", "dec 21, 2026" (the
+// year `year` when none), as a key, or null.
+function ruleDay(text, year) {
+  var dayFirst = /^(\d{1,2})\.?\s+([a-zæøå]+)\.?(?:,?\s+(\d{4}))?$/.exec(text)
+  var monthFirst = /^([a-z]+)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?$/.exec(text)
+  var parts = dayFirst ? [dayFirst[1], dayFirst[2], dayFirst[3]] : monthFirst ? [monthFirst[2], monthFirst[1], monthFirst[3]] : null
+  if (!parts || !has(RULE_MONTHS, parts[1]))
+    return null
+  var key = (parts[2] || String(year)) + "-" + pad(RULE_MONTHS[parts[1]] + 1) + "-" + pad(Number(parts[0]))
+  return validDate(key) ? key : null
+}
+
+// The rule's body (what follows "every" / "hver") without its time, and
+// its start date (`start` "" without one); null when it has an end, counts
+// from completion, has a start date it can't read, or isn't a rule.
+function ruleParts(rule, year) {
+  var match = /^(?:every|hver|hvert)\s+(.+)$/.exec(String(rule || "").toLowerCase().trim())
   if (!match || /\b(?:ending|until|for|til|slutter)\b/.test(match[1]))
     return null
-  return match[1]
-    .replace(/\s+(?:starting|starter|fra)\b.*$/, "")
+  var starting = /\s+(?:starting|starter|fra)\s+(?:on\s+|den\s+)?(.+)$/.exec(match[1])
+  var start = starting ? ruleDay(starting[1].trim(), year) : ""
+  if (start === null)
+    return null
+  var body = (starting ? match[1].slice(0, starting.index) : match[1])
     .replace(/\s*\b(?:at|kl\.?|klokken)\s*\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)?/g, "")
     .replace(/\s*\b\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)\b/g, "")
     .replace(/\s*\b\d{1,2}:\d{2}\b/g, "")
     .trim()
+  return { body: body, start: start }
 }
 
 function unitRule(body) {
@@ -1246,22 +1268,27 @@ function weekdaysRule(body) {
 
 function dateRule(body) {
   var monthly = /^(\d{1,2})(?:st|nd|rd|th|\.)?(?:\s+(?:of the month|i måneden))?$/.exec(body)
-  if (monthly)
-    return { unit: "month", n: 1, day: Number(monthly[1]) }
-  var dayFirst = /^(\d{1,2})\.?\s+([a-zæøå]+)$/.exec(body)
-  var monthFirst = /^([a-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?$/.exec(body)
-  var day = dayFirst ? dayFirst[1] : monthFirst ? monthFirst[2] : ""
-  var month = dayFirst ? dayFirst[2] : monthFirst ? monthFirst[1] : ""
-  return day !== "" && has(RULE_MONTHS, month) ? { unit: "year", n: 1, day: Number(day), month: RULE_MONTHS[month] } : null
+  if (monthly) {
+    var nth = Number(monthly[1])
+    return nth >= 1 && nth <= 31 ? { unit: "month", n: 1, day: nth } : null
+  }
+  var dated = ruleDay(body, 2000)
+  if (!dated)
+    return null
+  return { unit: "year", n: 1, day: Number(dated.slice(8)), month: Number(dated.slice(5, 7)) - 1 }
 }
 
-// {unit: "day" | "week" | "month" | "year", n, day?, month?} or
-// {unit: "weekdays", days}, or null.
-function readRule(rule) {
-  var body = ruleBody(rule)
-  if (!body)
+// {unit: "day" | "week" | "month" | "year", n, day?, month?, start} or
+// {unit: "weekdays", days, start}, or null. `year` is for a start date
+// without one.
+function readRule(rule, year) {
+  var parts = ruleParts(rule, year || new Date().getFullYear())
+  if (!parts)
     return null
-  return unitRule(body) || weekdaysRule(body) || dateRule(body)
+  var read = unitRule(parts.body) || weekdaysRule(parts.body) || dateRule(parts.body)
+  if (read)
+    read.start = parts.start
+  return read
 }
 
 // A monthly or yearly rule's `k`th date from `from`'s month (k = 0 is that
@@ -1280,7 +1307,7 @@ function calendarStep(read, from, k) {
   }
   var first = new Date(year, month, 1, 12)
   var last = new Date(first.getFullYear(), first.getMonth() + 1, 0, 12).getDate()
-  first.setDate(Math.min(read.day || date.getDate(), last))
+  first.setDate(Math.min(read.day !== undefined ? read.day : date.getDate(), last))
   return dayKey(first)
 }
 
@@ -1292,25 +1319,45 @@ function nextByRule(read, from, k) {
   return calendarStep(read, from, k)
 }
 
+// The first step worth trying to reach `first` from `anchor`: steps before
+// it fall before the shown weeks.
+function firstStep(read, anchor, first) {
+  if (first <= anchor)
+    return 0
+  if (read.unit === "day" || read.unit === "week")
+    return Math.max(0, Math.floor(daysBetween(anchor, first) / (read.unit === "day" ? read.n : 7 * read.n)))
+  var a = dayDate(anchor)
+  var b = dayDate(first)
+  var months = (b.getFullYear() - a.getFullYear()) * 12 + b.getMonth() - a.getMonth() - 1
+  return Math.max(0, Math.floor((read.unit === "month" ? months : months / 12) / read.n))
+}
+
 // The dates a repeating task's `rule` gives after `from` (its next date,
-// maybe moved off the rule), up to `until` (keys), at most 500; [] for a
-// rule it can't read.
-function ruleDates(rule, from, until) {
-  var read = readRule(rule)
+// maybe moved off the rule), from its start date when that is later, in
+// `first` … `until` (keys: the shown weeks); [] for a rule it can't read.
+function ruleDates(rule, from, first, until) {
   var out = []
-  if (!read || !validDate(from) || !validDate(until))
+  if (!validDate(from) || !validDate(first) || !validDate(until))
     return out
+  var read = readRule(rule, dayDate(from).getFullYear())
+  if (!read)
+    return out
+  // A later start date is the series' first date; the next date is then
+  // that one moved earlier.
+  var anchor = read.start !== "" && read.start > from ? read.start : from
+  var after = anchor === from ? from : addDays(anchor, -1)
+  var lowest = after >= first ? after : addDays(first, -1)
   if (read.unit === "weekdays") {
-    for (var day = addDays(from, 1); day <= until && out.length < 500; day = addDays(day, 1))
+    for (var day = addDays(lowest, 1); day <= until; day = addDays(day, 1))
       if (read.days.indexOf(dayDate(day).getDay()) >= 0)
         out.push(day)
     return out
   }
-  for (var k = 0; out.length < 500; k++) {
-    var next = nextByRule(read, from, k)
+  for (var k = firstStep(read, anchor, first); out.length < 62; k++) {
+    var next = nextByRule(read, anchor, k)
     if (next > until)
       break
-    if (next > from)
+    if (next > lowest)
       out.push(next)
   }
   return out

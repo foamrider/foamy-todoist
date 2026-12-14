@@ -283,8 +283,10 @@ FocusScope {
     setError(key, "")
     // A typed date replaces this task's move still in its undo window (the
     // saved task's: when the pane changes task, taskId is already the next).
-    if (key === "due")
+    if (key === "due") {
       store.undoMove(task.id)
+      store.clearMoveError(task.id)
+    }
     if (!result.fields) {
       // Nothing to send (the text differs only in spaces at its ends or in
       // line ends): the field shows its baseline again, so it is untouched
@@ -1472,7 +1474,7 @@ FocusScope {
   // Date: the picker's days move the task (as the list's: the time stays,
   // TodoStore.move); its field starts with Todoist's words for the date
   // (none while a move waits: they'd name the old day). A repeating task's
-  // rule changes in words only (the picker dims its days).
+  // days move this occurrence; its rule changes in words.
   function openDateMenu(keyboard) {
     if (!task)
       return
@@ -1508,6 +1510,8 @@ FocusScope {
     objectName: "duePicker"
     day: editor.pickerDay
     repeating: !!editor.task && !!editor.task.due && editor.task.due.recurring
+    busy: editor.task !== null && editor.store.savingTask(editor.taskId)
+    fixedZone: !!editor.task && editor.task.dueDate.endsWith("Z")
     time: editor.task && editor.task.due ? editor.task.due.time : ""
     rule: editor.task ? editor.task.dueString : ""
     today: editor.store.today
@@ -1526,13 +1530,9 @@ FocusScope {
     // A time set or removed, or a repeating task kept on its date: saved
     // at once; a refusal shows under the date.
     onTimeChosen: function (time) {
-      if (editor.task && editor.task.due && !repeating)
-        editor.store.saveDue(editor.taskId, Model.timedDate(editor.task, time))
+      editor.store.saveTime(editor.taskId, duePicker.day, time)
     }
-    onRepeatStopped: {
-      if (editor.task && editor.task.due)
-        editor.store.saveDue(editor.taskId, editor.task.dueDate)
-    }
+    onRepeatStopped: editor.store.stopRepeating(editor.taskId, duePicker.day)
     onRuleChosen: function (rule) {
       editor.store.saveRule(editor.taskId, rule)
     }
