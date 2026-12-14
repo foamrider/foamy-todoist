@@ -1,4 +1,4 @@
-// foamy-kit 0.20.0 1a8018c01f9d451bea63e73c4f90d5af9df052879700d11f155c27317885b8a0 — do not edit; change foamy-kit and run sync
+// foamy-kit 0.20.0 93a05c6dadc19d55bc604699520b93f1ef06829fe2ecbc0f1f33bc86eb39043a — do not edit; change foamy-kit and run sync
 import QtQuick
 import qs.Commons as Commons
 import "FoamyCalendar.js" as Calendar
@@ -126,6 +126,7 @@ QtObject {
       if (chip && chip.usable) {
         monthGrid.clearCursor()
         chip.forceActiveFocus()
+        menuImpl.revealItem(chip)
         return true
       }
     }
@@ -145,10 +146,25 @@ QtObject {
     fieldInput.text = text
     fieldInput.focusInput()
     fieldInput.selectAll()
+    menuImpl.revealItem(fieldInput)
   }
   function _toField() {
-    if (_hasField)
-      fieldInput.focusInput()
+    if (!_hasField)
+      return
+    fieldInput.focusInput()
+    menuImpl.revealItem(fieldInput)
+  }
+  // The keys' day in view (a short screen scrolls the picker), once the
+  // month it is in is laid out.
+  function _revealCursor() {
+    if (monthGrid.cursorByKeys)
+      menuImpl.revealItem(monthGrid.cursorCell())
+  }
+  property Connections _cursorWatch: Connections {
+    target: monthGrid
+    function onCursorKeyChanged() {
+      Qt.callLater(root._revealCursor)
+    }
   }
 
   property FoamyMenu _menu: FoamyMenu {
