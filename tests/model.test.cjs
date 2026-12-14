@@ -141,6 +141,10 @@ test("a repeating task's next dates, read from its rule in English or Norwegian"
   ];
   for (const [rule, want, until] of table) assert.equal(dates(rule, until), want, rule);
   // An end, words it doesn't know, several times a day: no dates, not wrong ones.
+  // A start date's time and ordinal; one without a year is none (Todoist
+  // reads its year from when the rule was set).
+  assert.equal(dates('every day starting 25th dec 2026 at 9:00').split(' ')[0], '2026-12-25');
+  assert.equal(Model.ruleDates('every day starting 5 jan', '2026-12-30', '2026-11-30', '2027-01-10').join(' '), '');
   // From completion, a start date it can't read, a day no month has.
   for (const rule of ['every day until dec 31', 'every day for 3 weeks', 'hver tredje dag', 'every 3rd friday', 'every hour', 'every 12 hours starting at 9pm', 'every! week', 'every day starting next week', 'every 32nd', 'every 0', 'every feb 31', 'tomorrow', '', null])
     assert.equal(dates(rule), '', String(rule));

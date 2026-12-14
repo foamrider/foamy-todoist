@@ -33,11 +33,13 @@ board and a details pane. The popup uses Small when the screen cannot fit Wide.
   day in the month. Under the month, **Time** opens a dialog to set the
   task's time (× removes it), and **Repeat** a menu: every day, week (on
   its weekday), weekday, month (on its day) or year (on its date), from the
-  task's date and time, or Custom… to type a rule. On a recurring task, the
-  month rings the next dates its rule gives (common rules, in English or
-  Norwegian; none for one the panel can't read), and a pick, a day, `t` or
-  the Week view's ‹ › move this occurrence and the rule stays; type a new rule in the field, or stop it repeating on the
-  date it has with Repeat's × (or Remove).
+  task's date and time, or Custom… to type a rule. A date fixed to a time
+  zone gets Custom… only: the presets' local words would make it floating.
+  On a recurring task, the month rings the next dates its rule gives (common
+  rules, in English or Norwegian; none for one the panel can't read), and a
+  pick, a day, `t` or the Week view's ‹ › move this occurrence and the rule
+  stays. Type a new rule in the field, or stop it repeating on the day the
+  picker shows with Repeat's × (or Remove).
 - **Undo** a completion or move within four seconds of the last change.
   Closing the panel sends pending changes immediately. A refused change
   restores the task and shows the reason. If Todoist might have received a

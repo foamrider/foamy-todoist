@@ -1209,16 +1209,15 @@ var RULE_MONTHS = {
   nov: 10, november: 10, dec: 11, december: 11, des: 11, desember: 11
 }
 var RULE_WORKDAYS = ["weekday", "workday", "ukedag", "arbeidsdag", "hverdag"]
-// Days in each month, February's 29 (a yearly date on it is one).
-var MONTH_DAYS = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
 
-// A date in a rule: "21 dec 2026", "21. desember", "dec 21, 2026" (the
-// year `year` when none), as a key, or null.
+// A date in a rule: "21 dec 2026", "25th dec", "21. desember", "dec 21,
+// 2026" (the year `year` when none; with `year` "", a date without one is
+// none), as a key, or null.
 function ruleDay(text, year) {
-  var dayFirst = /^(\d{1,2})\.?\s+([a-zæøå]+)\.?(?:,?\s+(\d{4}))?$/.exec(text)
+  var dayFirst = /^(\d{1,2})(?:st|nd|rd|th|\.)?\s+([a-zæøå]+)\.?(?:,?\s+(\d{4}))?$/.exec(text)
   var monthFirst = /^([a-z]+)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?$/.exec(text)
   var parts = dayFirst ? [dayFirst[1], dayFirst[2], dayFirst[3]] : monthFirst ? [monthFirst[2], monthFirst[1], monthFirst[3]] : null
-  if (!parts || !has(RULE_MONTHS, parts[1]))
+  if (!parts || !has(RULE_MONTHS, parts[1]) || (!parts[2] && year === ""))
     return null
   var key = (parts[2] || String(year)) + "-" + pad(RULE_MONTHS[parts[1]] + 1) + "-" + pad(Number(parts[0]))
   return validDate(key) ? key : null
@@ -1227,20 +1226,26 @@ function ruleDay(text, year) {
 // The rule's body (what follows "every" / "hver") without its time, and
 // its start date (`start` "" without one); null when it has an end, counts
 // from completion, has a start date it can't read, or isn't a rule.
-function ruleParts(rule, year) {
+function ruleParts(rule) {
   var match = /^(?:every|hver|hvert)\s+(.+)$/.exec(String(rule || "").toLowerCase().trim())
   if (!match || /\b(?:ending|until|for|til|slutter)\b/.test(match[1]))
     return null
+  // A start date needs its year: Todoist reads one without it from the
+  // day the rule was set, which isn't known here. Its time goes first.
   var starting = /\s+(?:starting|starter|fra)\s+(?:on\s+|den\s+)?(.+)$/.exec(match[1])
-  var start = starting ? ruleDay(starting[1].trim(), year) : ""
+  var start = starting ? ruleDay(withoutTime(starting[1]), "") : ""
   if (start === null)
     return null
-  var body = (starting ? match[1].slice(0, starting.index) : match[1])
-    .replace(/\s*\b(?:at|kl\.?|klokken)\s*\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)?/g, "")
+  var body = withoutTime(starting ? match[1].slice(0, starting.index) : match[1])
+  return { body: body, start: start }
+}
+
+// Rule words without a time of day ("at 9", "kl 9", "9am", "09:00").
+function withoutTime(text) {
+  return text.replace(/\s*\b(?:at|kl\.?|klokken)\s*\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)?/g, "")
     .replace(/\s*\b\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)\b/g, "")
     .replace(/\s*\b\d{1,2}:\d{2}\b/g, "")
     .trim()
-  return { body: body, start: start }
 }
 
 function unitRule(body) {
@@ -1279,10 +1284,9 @@ function dateRule(body) {
 }
 
 // {unit: "day" | "week" | "month" | "year", n, day?, month?, start} or
-// {unit: "weekdays", days, start}, or null. `year` is for a start date
-// without one.
-function readRule(rule, year) {
-  var parts = ruleParts(rule, year || new Date().getFullYear())
+// {unit: "weekdays", days, start}, or null.
+function readRule(rule) {
+  var parts = ruleParts(rule)
   if (!parts)
     return null
   var read = unitRule(parts.body) || weekdaysRule(parts.body) || dateRule(parts.body)
@@ -1339,7 +1343,7 @@ function ruleDates(rule, from, first, until) {
   var out = []
   if (!validDate(from) || !validDate(first) || !validDate(until))
     return out
-  var read = readRule(rule, dayDate(from).getFullYear())
+  var read = readRule(rule)
   if (!read)
     return out
   // A later start date is the series' first date; the next date is then
@@ -1348,7 +1352,7 @@ function ruleDates(rule, from, first, until) {
   var after = anchor === from ? from : addDays(anchor, -1)
   var lowest = after >= first ? after : addDays(first, -1)
   if (read.unit === "weekdays") {
-    for (var day = addDays(lowest, 1); day <= until; day = addDays(day, 1))
+    for (var day = addDays(lowest, 1); day <= until && out.length < 62; day = addDays(day, 1))
       if (read.days.indexOf(dayDate(day).getDay()) >= 0)
         out.push(day)
     return out
