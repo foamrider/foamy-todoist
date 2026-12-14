@@ -34,9 +34,9 @@ const MAX_DUE_STRING: usize = 200;
 const MAX_ZONE: usize = 64;
 /// 2: labels; 3: collaborators and shared projects; 4: tasks' assignees
 /// (`responsible_uid`); 5: tasks' deadlines; 6: a fixed-zone due date's
-/// `timezone`. An older cache keeps only its user, so the next sync is a
-/// full one that brings them.
-const CACHE_VERSION: u64 = 6;
+/// `timezone`; 7: projects' icons. An older cache keeps only its user, so
+/// the next sync is a full one that brings them.
+const CACHE_VERSION: u64 = 7;
 
 /// A Todoist id: 1–64 ASCII letters, digits, `_` or `-`.
 pub fn valid_id(text: &str) -> bool {
@@ -288,6 +288,25 @@ pub fn normalize_task(record: &Value) -> Change {
     }
 }
 
+/// A project's icon: Todoist's name for it (`briefcase`, `sun_max`; 1–64
+/// lowercase letters, digits or `_`), or null for the default `#` (also for
+/// a name that isn't one). Names Todoist adds later pass: the panel shows
+/// `#` for one it doesn't know.
+fn project_icon(record: &Value) -> Value {
+    match string(record, "icon") {
+        Some(name)
+            if !name.is_empty()
+                && name.len() <= 64
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') =>
+        {
+            json!(name)
+        }
+        _ => Value::Null,
+    }
+}
+
 pub fn normalize_project(record: &Value) -> Change {
     let Some(id) = id_field(record, "id") else {
         return Change::Skip;
@@ -300,6 +319,7 @@ pub fn normalize_project(record: &Value) -> Change {
             "id": id,
             "name": cap(string(record, "name").ok_or(())?, MAX_NAME),
             "color": cap(string(record, "color").unwrap_or("charcoal"), 32),
+            "icon": project_icon(record),
             "parent_id": optional_id(record, "parent_id")?,
             "child_order": integer(record, "child_order"),
             // Todoist's field is `inbox_project`; the cache keeps `inbox`.
@@ -1015,9 +1035,9 @@ mod tests {
         for bad in [
             &b"{"[..],
             b"[]",
-            br#"{"version":7,"sync_token":"A"}"#,
+            br#"{"version":8,"sync_token":"A"}"#,
             br#"{"version":0,"sync_token":"A"}"#,
-            br#"{"version":6,"sync_token":5}"#,
+            br#"{"version":7,"sync_token":5}"#,
         ] {
             assert!(
                 State::from_cache(bad).is_none(),
@@ -1215,6 +1235,27 @@ mod tests {
                 state.tasks.is_empty() && state.projects.is_empty(),
                 "version {version}"
             );
+        }
+    }
+
+    #[test]
+    fn a_project_keeps_a_named_icon_and_nothing_else() {
+        for (icon, kept) in [
+            (json!("briefcase"), json!("briefcase")),
+            (json!("sun_max"), json!("sun_max")),
+            (json!("a_name_added_later_2"), json!("a_name_added_later_2")),
+            (Value::Null, Value::Null),
+            (json!(""), Value::Null),
+            (json!("Briefcase"), Value::Null),
+            (json!("../x"), Value::Null),
+            (json!("x".repeat(65)), Value::Null),
+            (json!(7), Value::Null),
+        ] {
+            let record = json!({"id": "P1", "name": "Work", "icon": icon});
+            let Change::Keep(_, project) = normalize_project(&record) else {
+                panic!("{icon}: dropped");
+            };
+            assert_eq!(project["icon"], kept, "{icon}");
         }
     }
 

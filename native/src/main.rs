@@ -49,7 +49,7 @@
 //!   signed in and its next sync is a full one.
 //! - `sync`, `apply` and `add` reply with the snapshot:
 //!   `{"ok":true,"user":{"id","full_name","email","inbox_project_id","timezone"}|null,
-//!   "projects":[{"id","name","color","parent_id","child_order","inbox","shared"}],
+//!   "projects":[{"id","name","color","icon","parent_id","child_order","inbox","shared"}],
 //!   "sections":[{"id","project_id","name","section_order"}],
 //!   "tasks":[{"id","content","project_id","section_id","parent_id","priority",
 //!   "due":{"date","is_recurring","string"}|null,"deadline":"YYYY-MM-DD"|null,
@@ -79,7 +79,9 @@
 //!   follows; nothing else is retried.
 //! - `apply` takes 1–100 changes (at most 512 KiB), at most one per task:
 //!   `close` is `item_close` (a recurring task moves to its next date),
-//!   `due` sets the date with `item_update` (`"date"`: `YYYY-MM-DD`, a
+//!   `due` sets the date with `item_update` (`"rule"`, optional with a date:
+//!   a repeating task's rule in words, sent along so one occurrence moves
+//!   and the task keeps repeating; `"date"`: `YYYY-MM-DD`, a
 //!   floating `YYYY-MM-DDTHH:MM:SS` or a UTC `…Z`, as `due.date` is read;
 //!   null removes the date; a `…Z` date goes with the task's fixed
 //!   `timezone` when the cache has one, since Todoist gives a `…Z` date
@@ -90,7 +92,8 @@
 //!   `"priority"` (1–4, Todoist's: 4 is p1), `"labels"` (0–50 names of
 //!   1–60 characters, each once ignoring case; the whole list replaces the
 //!   task's), `"due_string"` (at most 200 characters in words for Todoist
-//!   to parse, sent as `due.string`; "" removes the date), `"deadline"`
+//!   to parse, sent as `due.string`; "" removes the date; `"due_lang"`: "en",
+//!   only with it, sends its words as English, `due.lang`), `"deadline"`
 //!   (`YYYY-MM-DD`; "" removes it), `"project_id"` (moves the task to that
 //!   project's root) and `"section_id"` (moves it into that section; ""
 //!   is the root of `project_id`, which it then needs)`}`; any other key is
