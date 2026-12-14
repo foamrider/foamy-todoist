@@ -34,9 +34,11 @@ const MAX_DUE_STRING: usize = 200;
 const MAX_ZONE: usize = 64;
 /// 2: labels; 3: collaborators and shared projects; 4: tasks' assignees
 /// (`responsible_uid`); 5: tasks' deadlines; 6: a fixed-zone due date's
-/// `timezone`; 7: projects' icons. An older cache keeps only its user, so
+/// `timezone`; 7: projects' icons; 8: a repeating due date's whole rule
+/// and language (`due.rule`, `due.lang`). An older cache keeps only its
+/// user, so
 /// the next sync is a full one that brings them.
-const CACHE_VERSION: u64 = 7;
+const CACHE_VERSION: u64 = 8;
 
 /// A Todoist id: 1–64 ASCII letters, digits, `_` or `-`.
 pub fn valid_id(text: &str) -> bool {
@@ -197,18 +199,45 @@ fn due(record: &Value) -> Result<Value, ()> {
             {
                 out["timezone"] = json!(zone);
             }
+            // A repeating date's rule as Todoist has it (not `string`, which
+            // may be cut) and the language it is in: a move of one
+            // occurrence sends both back. None when it is too long to keep.
+            if flag(due, "is_recurring")
+                && let Some(rule) = string(due, "string").filter(|rule| {
+                    !rule.trim().is_empty()
+                        && rule.chars().count() <= MAX_DUE_STRING
+                        && !rule.chars().any(char::is_control)
+                })
+            {
+                out["rule"] = json!(rule);
+                if let Some(lang) = string(due, "lang").filter(|lang| valid_lang(lang)) {
+                    out["lang"] = json!(lang);
+                }
+            }
             Ok(out)
         }
     }
 }
 
-/// A kept task as the panel gets it: without the cache-only `due.timezone`.
+/// A kept task as the panel gets it: without the cache-only `due.timezone`,
+/// `due.rule` and `due.lang`.
 fn panel_task(task: &Value) -> Value {
     let mut task = task.clone();
     if let Some(due) = task.get_mut("due").and_then(Value::as_object_mut) {
         due.remove("timezone");
+        due.remove("rule");
+        due.remove("lang");
     }
     task
+}
+
+/// A due date's language as Todoist names it: `en`, `nb`, `zh_CN`.
+fn valid_lang(text: &str) -> bool {
+    let (code, region) = text.split_once('_').unwrap_or((text, "XX"));
+    (2..=3).contains(&code.len())
+        && code.bytes().all(|b| b.is_ascii_lowercase())
+        && (2..=4).contains(&region.len())
+        && region.bytes().all(|b| b.is_ascii_alphabetic())
 }
 
 /// A deadline: Todoist's `{"date":"YYYY-MM-DD","lang":…}` (no time, never
@@ -630,6 +659,12 @@ impl State {
     }
 
     /// The fixed time zone of a task's `…Z` due date, when one is known.
+    /// A repeating task's whole rule and its language (`due_rule`, see [`due`]).
+    pub fn due_rule(&self, id: &str) -> Option<(&str, Option<&str>)> {
+        let due = self.tasks.get(id).and_then(|task| task.get("due"))?;
+        Some((string(due, "rule")?, string(due, "lang")))
+    }
+
     pub fn due_zone(&self, id: &str) -> Option<&str> {
         self.tasks
             .get(id)
@@ -1035,9 +1070,9 @@ mod tests {
         for bad in [
             &b"{"[..],
             b"[]",
-            br#"{"version":8,"sync_token":"A"}"#,
+            br#"{"version":9,"sync_token":"A"}"#,
             br#"{"version":0,"sync_token":"A"}"#,
-            br#"{"version":7,"sync_token":5}"#,
+            br#"{"version":8,"sync_token":5}"#,
         ] {
             assert!(
                 State::from_cache(bad).is_none(),

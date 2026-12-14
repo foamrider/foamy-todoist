@@ -79,9 +79,10 @@
 //!   follows; nothing else is retried.
 //! - `apply` takes 1–100 changes (at most 512 KiB), at most one per task:
 //!   `close` is `item_close` (a recurring task moves to its next date),
-//!   `due` sets the date with `item_update` (`"rule"`, optional with a date:
-//!   a repeating task's rule in words, sent along so one occurrence moves
-//!   and the task keeps repeating; `"date"`: `YYYY-MM-DD`, a
+//!   `due` sets the date with `item_update` (`"keep_rule": true`, optional
+//!   with a date: a repeating task's rule and language, from the cache, go
+//!   along, so one occurrence moves and the task keeps repeating; refused
+//!   when the cache has no whole rule; `"date"`: `YYYY-MM-DD`, a
 //!   floating `YYYY-MM-DDTHH:MM:SS` or a UTC `…Z`, as `due.date` is read;
 //!   null removes the date; a `…Z` date goes with the task's fixed
 //!   `timezone` when the cache has one, since Todoist gives a `…Z` date
