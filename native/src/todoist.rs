@@ -513,8 +513,20 @@ impl Context {
         // `planned` keeps which UUIDs belong to which task.
         let mut commands = Vec::new();
         let mut planned = Vec::with_capacity(changes.len());
+        // A change refused before sending (a repeating rule the cache doesn't
+        // have whole) is that task's result; the others still go.
+        let mut results = Map::new();
         for change in &changes {
-            let parts = change.commands(&state);
+            let parts = match change.commands(&state) {
+                Ok(parts) => parts,
+                Err(failure) => {
+                    results.insert(
+                        change.id().to_string(),
+                        json!({"code": failure.code, "error": failure.message}),
+                    );
+                    continue;
+                }
+            };
             let ids = uuids(parts.len())?;
             for ((kind, args), uuid) in parts.into_iter().zip(&ids) {
                 commands.push(json!({"type": kind, "uuid": uuid, "args": args}));
@@ -528,9 +540,16 @@ impl Context {
                 "These changes need more than 100 Todoist commands. Send fewer at a time.",
             ));
         }
+        // All refused: nothing goes to Todoist, and the snapshot is the
+        // cache, not a fresh read (the panel keeps its own).
+        if commands.is_empty() {
+            let mut out = reply(&state);
+            out["results"] = Value::Object(results);
+            out["stale"] = json!(true);
+            return Ok(out);
+        }
         let sync_reply = exchange(&client, &credential, &mut state, &commands)?;
         // One result per task: its first command that failed, else "ok".
-        let mut results = Map::new();
         for (id, ids) in planned {
             let outcome = ids
                 .iter()
@@ -726,8 +745,9 @@ fn reply(state: &State) -> Value {
 pub enum Edit {
     Close(String),
     /// The new due date in Todoist's shape (see `model::valid_due_date`),
-    /// or `None` for no date.
-    Due(String, Option<String>),
+    /// or `None` for no date; with a date, `true` when a repeating task
+    /// keeps its rule (one occurrence moves), else it stops repeating.
+    Due(String, Option<String>, bool),
     Update(Update),
 }
 
@@ -751,18 +771,32 @@ pub enum Move {
 impl Edit {
     fn id(&self) -> &str {
         match self {
-            Edit::Close(id) | Edit::Due(id, _) => id,
+            Edit::Close(id) | Edit::Due(id, _, _) => id,
             Edit::Update(update) => &update.id,
         }
     }
 
     /// The Sync commands (type, args) this change needs: one or two.
-    /// `state` is the cache, for a fixed-zone task's zone.
-    fn commands(&self, state: &State) -> Vec<(&'static str, Value)> {
-        match self {
+    /// `state` is the cache, for a fixed-zone task's zone and a repeating
+    /// task's rule.
+    fn commands(&self, state: &State) -> Result<Vec<(&'static str, Value)>, Failure> {
+        Ok(match self {
             Edit::Close(id) => vec![("item_close", json!({"id": id}))],
-            Edit::Due(id, Some(date)) => {
+            Edit::Due(id, Some(date), keep_rule) => {
                 let mut due = json!({"date": date});
+                // One occurrence of a repeating task moves: its rule, as
+                // Todoist has it, and its language go with the date, as
+                // Todoist's apps send them.
+                if *keep_rule {
+                    let (rule, lang) = state.due_rule(id).ok_or_else(|| {
+                        invalid("This repeating task's rule isn't known here; move it in Todoist.")
+                    })?;
+                    due["string"] = json!(rule);
+                    due["is_recurring"] = json!(true);
+                    if let Some(lang) = lang {
+                        due["lang"] = json!(lang);
+                    }
+                }
                 // Todoist gives a `…Z` date sent without a zone the user's
                 // zone: a task fixed to another zone keeps its own.
                 if date.ends_with('Z')
@@ -772,7 +806,7 @@ impl Edit {
                 }
                 vec![("item_update", json!({"id": id, "due": due}))]
             }
-            Edit::Due(id, None) => vec![("item_update", json!({"id": id, "due": null}))],
+            Edit::Due(id, None, _) => vec![("item_update", json!({"id": id, "due": null}))],
             Edit::Update(update) => {
                 let mut out = Vec::new();
                 if !update.fields.is_empty() {
@@ -789,14 +823,15 @@ impl Edit {
                 }
                 out
             }
-        }
+        })
     }
 }
 
 /// `{"commands":[…]}`: 1–100 changes, at most one per task. `close`
 /// `{"op","id"}`, `due` `{"op","id","date"}` (`YYYY-MM-DD`, a floating
-/// `YYYY-MM-DDTHH:MM:SS`, a UTC `…Z`, or null for no date), `update` (see
-/// [`parse_update`]).
+/// `YYYY-MM-DDTHH:MM:SS`, a UTC `…Z`, or null for no date; with a date, an
+/// optional `"keep_rule": true`: a repeating task keeps its rule, from the
+/// cache), `update` (see [`parse_update`]).
 pub fn parse_changes(request: &Map<String, Value>) -> Result<Vec<Edit>, Failure> {
     let list = request
         .get("commands")
@@ -816,14 +851,20 @@ pub fn parse_changes(request: &Map<String, Value>) -> Result<Vec<Edit>, Failure>
         }
         edits.push(match entry.get("op").and_then(Value::as_str) {
             Some("close") => Edit::Close(id),
-            Some("due") => match entry.get("date") {
-                Some(Value::Null) => Edit::Due(id, None),
-                date => {
+            Some("due") => match (entry.get("date"), entry.get("keep_rule")) {
+                (Some(Value::Null), None) => Edit::Due(id, None, false),
+                (Some(Value::Null), Some(_)) => return Err(bad_keep_rule()),
+                (date, keep) => {
                     let date = date
                         .and_then(Value::as_str)
                         .filter(|date| model::valid_due_date(date))
                         .ok_or_else(|| invalid("Enter a date as YYYY-MM-DD."))?;
-                    Edit::Due(id, Some(date.to_string()))
+                    let keep = match keep {
+                        None => false,
+                        Some(Value::Bool(keep)) => *keep,
+                        Some(_) => return Err(bad_keep_rule()),
+                    };
+                    Edit::Due(id, Some(date.to_string()), keep)
                 }
             },
             Some("update") => Edit::Update(parse_update(id, entry)?),
@@ -833,7 +874,7 @@ pub fn parse_changes(request: &Map<String, Value>) -> Result<Vec<Edit>, Failure>
     Ok(edits)
 }
 
-const UPDATE_KEYS: [&str; 10] = [
+const UPDATE_KEYS: [&str; 11] = [
     "id",
     "op",
     "content",
@@ -841,6 +882,7 @@ const UPDATE_KEYS: [&str; 10] = [
     "priority",
     "labels",
     "due_string",
+    "due_lang",
     "deadline",
     "project_id",
     "section_id",
@@ -871,6 +913,14 @@ fn bad_due_string() -> Failure {
     invalid("Enter the date in words, at most 200 characters.")
 }
 
+fn bad_keep_rule() -> Failure {
+    invalid("Keeping a repeating task's rule needs a date.")
+}
+
+fn bad_due_lang() -> Failure {
+    invalid("A date's language can only be \"en\", with the date in words.")
+}
+
 fn bad_deadline() -> Failure {
     invalid("Enter a deadline as YYYY-MM-DD.")
 }
@@ -885,7 +935,9 @@ fn plain(text: &str, keep: &[char]) -> bool {
 /// 0–16 383, line breaks and tabs allowed ("" clears it); `priority` 1–4
 /// (Todoist's: 4 is p1); `labels` 0–100 names of 1–60 characters, each
 /// once ignoring case; `due_string` words for Todoist to parse, at most
-/// 200 characters ("" removes the date); `deadline` `YYYY-MM-DD` ("" removes
+/// 200 characters ("" removes the date), with `due_lang` "en" when the
+/// words are English whatever the account's language (the panel's repeat
+/// rules; the only language it takes); `deadline` `YYYY-MM-DD` ("" removes
 /// it); `project_id` moves the task to that project's root; `section_id`
 /// moves it into that section ("" is the root of `project_id`, which it
 /// then needs).
@@ -960,16 +1012,29 @@ pub fn parse_update(id: String, entry: &Value) -> Result<Update, Failure> {
         }
         fields.insert("labels".into(), Value::Array(names));
     }
+    let lang = text("due_lang", bad_due_lang)?;
+    if lang.is_some_and(|lang| lang != "en") {
+        return Err(bad_due_lang());
+    }
     if let Some(due) = text("due_string", bad_due_string)? {
         if due.is_empty() {
+            if lang.is_some() {
+                return Err(bad_due_lang());
+            }
             fields.insert("due".into(), Value::Null);
         } else {
             let due = due.trim();
             if due.is_empty() || due.chars().count() > MAX_DUE_STRING || !plain(due, &[]) {
                 return Err(bad_due_string());
             }
-            fields.insert("due".into(), json!({"string": due}));
+            let mut words = json!({"string": due});
+            if let Some(lang) = lang {
+                words["lang"] = json!(lang);
+            }
+            fields.insert("due".into(), words);
         }
+    } else if lang.is_some() {
+        return Err(bad_due_lang());
     }
     if let Some(deadline) = text("deadline", bad_deadline)? {
         if deadline.is_empty() {
@@ -1089,8 +1154,8 @@ mod tests {
             )
             .unwrap();
         let due = |id: &str, date: &str| {
-            let edit = Edit::Due(id.into(), Some(date.into()));
-            let commands = edit.commands(&state);
+            let edit = Edit::Due(id.into(), Some(date.into()), false);
+            let commands = edit.commands(&state).unwrap();
             assert_eq!(commands.len(), 1);
             assert_eq!(commands[0].0, "item_update");
             commands[0].1["due"].clone()
@@ -1128,24 +1193,74 @@ mod tests {
             ok,
             [
                 Edit::Close("T1".into()),
-                Edit::Due("T2".into(), Some("2026-11-17".into())),
-                Edit::Due("T3".into(), Some("2026-11-17T14:00:00".into())),
-                Edit::Due("T4".into(), Some("2026-11-17T13:00:00Z".into())),
-                Edit::Due("T5".into(), None)
+                Edit::Due("T2".into(), Some("2026-11-17".into()), false),
+                Edit::Due("T3".into(), Some("2026-11-17T14:00:00".into()), false),
+                Edit::Due("T4".into(), Some("2026-11-17T13:00:00Z".into()), false),
+                Edit::Due("T5".into(), None, false)
             ]
         );
         // A move keeps the time it is given; no date removes the date.
         assert_eq!(
-            ok[2].commands(&State::empty()),
+            ok[2].commands(&State::empty()).unwrap(),
             [(
                 "item_update",
                 json!({"id": "T3", "due": {"date": "2026-11-17T14:00:00"}})
             )]
         );
         assert_eq!(
-            ok[4].commands(&State::empty()),
+            ok[4].commands(&State::empty()).unwrap(),
             [("item_update", json!({"id": "T5", "due": null}))]
         );
+        // One occurrence of a repeating task: the date with its rule and
+        // language from the cache, kept; none cached (or cut): refused.
+        let mut cached = State::empty();
+        let repeating = |id: &str, rule: String, lang: Value| {
+            json!({"id": id, "content": "x", "project_id": "P1",
+                   "due": {"date": "2026-12-14T09:00:00", "is_recurring": true, "string": rule, "lang": lang}})
+        };
+        cached
+            .merge(
+                &json!({"sync_token": "A", "projects": [{"id": "P1", "name": "Inbox"}], "items": [
+                    repeating("T6", "every monday at 9".into(), json!("en")),
+                    repeating("T7", "hver mandag kl 9".into(), json!("../x")),
+                    repeating("LONG", "x".repeat(201), json!("nb")),
+                    {"id": "ONCE", "content": "x", "project_id": "P1", "due": {"date": "2026-12-14", "string": "14 dec"}}
+                ]}),
+                "x",
+            )
+            .unwrap();
+        let keep = |id: &str| {
+            parse_changes(&map(json!({"commands": [
+                {"op": "due", "id": id, "date": "2026-12-15T09:00:00", "keep_rule": true}
+            ]})))
+            .unwrap()
+            .remove(0)
+            .commands(&cached)
+        };
+        assert_eq!(
+            keep("T6").unwrap(),
+            [(
+                "item_update",
+                json!({"id": "T6", "due": {"date": "2026-12-15T09:00:00", "string": "every monday at 9", "is_recurring": true, "lang": "en"}})
+            )]
+        );
+        // A language that isn't one is left out: the account's then.
+        assert_eq!(
+            keep("T7").unwrap()[0].1["due"],
+            json!({"date": "2026-12-15T09:00:00", "string": "hver mandag kl 9", "is_recurring": true})
+        );
+        for unknown in ["LONG", "ONCE", "UNCACHED"] {
+            assert!(keep(unknown).is_err(), "{unknown}");
+        }
+        for bad in [
+            json!({"op": "due", "id": "T6", "date": null, "keep_rule": true}),
+            json!({"op": "due", "id": "T6", "date": "2026-12-15", "keep_rule": "yes"}),
+        ] {
+            assert!(
+                parse_changes(&map(json!({"commands": [bad.clone()]}))).is_err(),
+                "{bad}"
+            );
+        }
         let hundred: Vec<Value> = (0..100)
             .map(|i| json!({"op": "close", "id": format!("T{i}")}))
             .collect();
@@ -1224,6 +1339,20 @@ mod tests {
                    "deadline": {"date": "2026-12-01"}})
         );
         assert_eq!(all.moved, None);
+        // English words whatever the account's language; nothing else.
+        let english = update(json!({"due_string": "every monday", "due_lang": "en"})).unwrap();
+        assert_eq!(
+            Value::Object(english.fields),
+            json!({"due": {"string": "every monday", "lang": "en"}})
+        );
+        for bad in [
+            json!({"due_string": "every monday", "due_lang": "nb"}),
+            json!({"due_string": "every monday", "due_lang": 1}),
+            json!({"due_lang": "en"}),
+            json!({"due_string": "", "due_lang": "en"}),
+        ] {
+            assert!(update(bad.clone()).is_err(), "{bad}");
+        }
         // "" clears: the description to "", the date and the deadline to null.
         let cleared =
             update(json!({"description": "", "due_string": "", "deadline": "", "labels": []}))
@@ -1395,29 +1524,39 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(
-            edit("T1", json!({"content": "x", "project_id": "P2"})).commands(&State::empty()),
+            edit("T1", json!({"content": "x", "project_id": "P2"}))
+                .commands(&State::empty())
+                .unwrap(),
             [
                 ("item_update", json!({"id": "T1", "content": "x"})),
                 ("item_move", json!({"id": "T1", "project_id": "P2"}))
             ]
         );
         assert_eq!(
-            edit("T1", json!({"section_id": "S1"})).commands(&State::empty()),
+            edit("T1", json!({"section_id": "S1"}))
+                .commands(&State::empty())
+                .unwrap(),
             [("item_move", json!({"id": "T1", "section_id": "S1"}))]
         );
         assert_eq!(
-            edit("T1", json!({"priority": 2})).commands(&State::empty()),
+            edit("T1", json!({"priority": 2}))
+                .commands(&State::empty())
+                .unwrap(),
             [("item_update", json!({"id": "T1", "priority": 2}))]
         );
         // Out of the section to the project's root.
         assert_eq!(
-            edit("T2", json!({"project_id": "P2", "section_id": ""})).commands(&State::empty()),
+            edit("T2", json!({"project_id": "P2", "section_id": ""}))
+                .commands(&State::empty())
+                .unwrap(),
             [("item_move", json!({"id": "T2", "project_id": "P2"}))]
         );
         // A requested place is sent even when the cache says the task is
         // there already: the cache may be stale.
         assert_eq!(
-            edit("T2", json!({"project_id": "P2", "section_id": "S1"})).commands(&State::empty()),
+            edit("T2", json!({"project_id": "P2", "section_id": "S1"}))
+                .commands(&State::empty())
+                .unwrap(),
             [("item_move", json!({"id": "T2", "section_id": "S1"}))]
         );
     }

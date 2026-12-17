@@ -77,16 +77,18 @@ MEMBERS = r"""
           shell.afterFrame(view, function() {
             if (!check(shell.find(card4, "moveActions").visible && shell.find(card4, "moveLater").tip === "A day later (Ctrl+→)" && shell.find(card4, "moveEarlier").tip === "A day earlier (Ctrl+←)", "the keys' card: its actions name Ctrl+←/→ (" + shell.find(card4, "moveLater").tip + ")")) return;
             if (!check(JSON.stringify(place4()) === JSON.stringify(without), "the actions change neither the card's height nor its text's place (" + JSON.stringify([without, place4()]) + ")")) return;
-            // A repeating task: the actions refuse it as Ctrl+→ does, with the same reason.
+            // A repeating task: Ctrl+→ and the card's › move this occurrence
+            // a day each, as for any task.
             view.weekPlace(1, 0);
+            var t3Day = store.model.byId.t3.due.day;
             ev.keyClick(Qt.Key_Right, Qt.ControlModifier, -1);
-            var byKeys = store.error;
-            store.error = "";
+            var byKeys = store.moves.t3;
+            store.undo("t3");
             shell.afterFrame(view, function() {
               var later3 = shell.find(shell.find(view.week, "card-t3"), "moveLater");
               ev.mouseClick(later3, later3.width / 2, later3.height / 2, Qt.LeftButton, Qt.NoModifier, -1);
-              if (!check(byKeys !== "" && store.error === byKeys && !Model.has(store.moves, "t3"), "a repeating card's action refuses as Ctrl+→ does (" + JSON.stringify([byKeys, store.error]) + ")")) return;
-              store.error = "";
+              if (!check(byKeys === Model.addDays(t3Day, 1) && store.moves.t3 === Model.addDays(t3Day, 1) && store.error === "", "a repeating card moves a day with Ctrl+→ and with its › (" + JSON.stringify([t3Day, byKeys, store.moves.t3]) + ")")) return;
+              store.undo("t3");
               done();
             });
           });

@@ -146,7 +146,7 @@ Item {
         anchors.verticalCenter: parent.verticalCenter
         width: FoamyStyle.iconSize - 2
         height: width
-        name: "hash"
+        name: row.entry && row.entry.projectIcon ? row.entry.projectIcon : "hash"
         color: row.roleColor(row.entry ? row.entry.projectRole : "")
       }
       PlainText {
@@ -483,7 +483,7 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             width: FoamyStyle.font.caption
             height: width
-            name: "hash"
+            name: row.entry.projectIcon || "hash"
             color: FoamyPalette.mutedText
           }
           PlainText {
@@ -545,8 +545,9 @@ Item {
       id: trailing
       anchors.right: parent.right
       anchors.rightMargin: FoamyStyle.rowPadding
-      // The time (or Undo, or the actions) on the title's line, as the ring.
-      y: textColumn.y + (titleLine.height - height) / 2
+      // The time (or Undo) on the title's line, as the ring; the cursor
+      // row's buttons in the middle of the row, however many lines it has.
+      y: row.showActions && !row.undoable ? (parent.height - height) / 2 : textColumn.y + (titleLine.height - height) / 2
       width: row.undoable ? undoButton.width : row.showActions ? actionsRow.implicitWidth : trailingRow.implicitWidth
       height: FoamyStyle.font.body * 1.35
       // Upcoming's later groups: the day (body font) before the time (mono).
@@ -595,13 +596,16 @@ Item {
           color: row.isTask && (row.entry.overdue || row.timeTone === "late") ? FoamyPalette.onSurface(FoamyPalette.error) : row.timeTone === "next" ? FoamyPalette.text : FoamyPalette.secondaryText
         }
       }
-      // The cursor row: Tomorrow (t) and the menu of days (d).
+      // The cursor row: Tomorrow (t) and the date picker (d). The last
+      // icon's edge, not its button's, on the trailing edge, as the times
+      // of the other rows end there.
       Row {
         id: actionsRow
         objectName: "rowActions"
         visible: row.showActions && !row.undoable
         anchors.verticalCenter: parent.verticalCenter
         anchors.right: parent.right
+        anchors.rightMargin: -(FoamyStyle.actionSize - FoamyStyle.iconSize) / 2
         FoamyAction {
           objectName: "tomorrowAction"
           iconName: "sun"

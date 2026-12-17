@@ -2,6 +2,10 @@
 
 MEMBERS = r"""
   property string expectedUrl: ""
+  // The repeating task whose Repeat chip's × the list flow sends.
+  property var ruleTask: null
+  // The date the list flow's Time dialog sends for t4 at 07:00.
+  property string t4Timed: ""
   // The visible items under `item` whose text has Todoist's markup in it.
   function markupTexts(item) {
     var found = [];
@@ -143,7 +147,8 @@ GATES = r"""
     case 6: return [function() { return view.fieldFocused; }, 10000, "a opened the field"];
     case 9: return [function() { return shell.calls("apply").length === 1 && !store.busy && Object.keys(store.sending).length === 0; }, 15000, "the completion was sent when the undo window ended"];
     case 10: return [function() { return shell.calls("apply").length >= 2 && !store.busy; }, 15000, "the move to tomorrow was sent"];
-    case 12: return [function() { return view.view === "upcoming" && view.list.count > 0; }, 10000, "Upcoming shown"];
+    case 11: return [function() { return shell.calls("apply").length >= 3 && !store.busy; }, 15000, "the Repeat chip's change was sent"];
+    case 12: return [function() { return view.view === "upcoming" && view.list.count > 0 && shell.calls("apply").length >= 5 && !store.busy; }, 15000, "Upcoming shown, the chips' changes sent"];
     case 35: return [function() { return shell.opened().length === 1 && !store.launchRunning; }, 15000, "the footer opened Todoist"];
     case 36: return [function() { return shell.opened().length === 2 && !store.launchRunning; }, 15000, "Ctrl+O opened a task with the open command"];
     case 37: return [function() { return shell.opened().length === 3 && !store.launchRunning; }, 15000, "Open in Todoist with the command, the link appended"];
@@ -290,14 +295,24 @@ STEPS = r"""
       if (!check(JSON.stringify(input) === JSON.stringify({ commands: [{ op: "close", id: "t1" }], expected_account: "1" }), "the apply call closes t1 (" + sent + ")")) return;
       if (!check(!view.rows.some(function(row) { return row.id === "t1"; }) && store.counts.today === 5, "t1 left the list and the count")) return;
       if (!check(view.cursor.index === view.firstRowStop && shell.highlighted(view)[0].entry.id === "t2", "the cursor moved to the next row")) return;
-      // t: a recurring task stays, and the error line says why; another
-      // one moves to tomorrow: it stays in place, shows Tomorrow and Undo,
-      // and goes when the undo window ends.
+      // A recurring task: d opens the picker with its rule in words, its
+      // picks and days there to move this occurrence; t moves it to
+      // tomorrow, keeping its rule (checked when sent). Another one moves
+      // to tomorrow too: it stays in place, shows Tomorrow and Undo, and
+      // both go when the undo window ends.
       view.cursor.index = view.firstRowStop + 1;
       if (!check(shell.highlighted(view)[0].entry.recurring, "the second row is recurring")) return;
+      var repeatTask = store.model.byId[shell.highlighted(view)[0].entry.id];
+      view.cursor.emitTextKey(view, "d");
+      var repeatPicker = view.dateMenuItem;
+      if (!check(repeatPicker.opened && repeatPicker.field.text === repeatTask.dueString && repeatTask.dueString !== "" && repeatPicker.menu.entries.every(function(e) { return e.enabled !== false; }) && repeatPicker.grid.enabled, "d on a repeating task: its rule in the field, its picks and days there (" + JSON.stringify([repeatPicker.field.text, repeatTask.dueString]) + ")")) return;
+      // Its next dates have a dashed ring: the weekdays after it ("every weekday").
+      var ringed = ["2026-11-19", "2026-11-20", "2026-11-21", "2026-11-23"].map(function(key) { return Model.has(repeatPicker.ringedKeys, key); });
+      if (!check(repeatTask.dueString === "every weekday at 9:30" && JSON.stringify(ringed) === JSON.stringify([true, true, false, true]), "the rule's next dates ringed, not the weekend (" + JSON.stringify([repeatTask.dueString, ringed]) + ")")) return;
+      repeatPicker.close();
       view.cursor.emitTextKey(view, "t");
-      if (!check(Object.keys(store.moves).length === 0 && store.error === "A repeating task can't be moved here: open it to change its date.", "t on a repeating task: not moved, the line says why (" + store.error + ")")) return;
-      store.error = "";
+      if (!check(store.moves[repeatTask.id] === Model.addDays(shell.today, 1) && store.error === "", "t on a repeating task: this occurrence to tomorrow (" + JSON.stringify(store.moves) + ")")) return;
+      shell.ruleTask = repeatTask;
       view.cursor.index = view.firstRowStop;
       view.cursor.emitTextKey(view, "t");
       var movedRow = shell.highlighted(view)[0];
@@ -306,16 +321,94 @@ STEPS = r"""
     case 10:
       var moves = shell.calls("apply");
       var due = JSON.parse(moves[1].slice("apply ".length));
-      if (!check(moves.length === 2 && JSON.stringify(due) === JSON.stringify({ commands: [{ op: "due", id: "t2", date: Model.addDays(shell.today, 1) }], expected_account: "1" }), "t moved only t2, to tomorrow (" + JSON.stringify(moves) + ")")) return;
-      // Alt+2 from the list and from the field: Today.
-      view.setView("inbox");
-      view.cursor.emitTextKey(view, "2", Qt.AltModifier);
+      var occurrence = { op: "due", id: shell.ruleTask.id, date: Model.addDays(shell.today, 1) + shell.ruleTask.dueDate.slice(10), keep_rule: true };
+      if (!check(moves.length === 2 && JSON.stringify(due) === JSON.stringify({ commands: [occurrence, { op: "due", id: "t2", date: Model.addDays(shell.today, 1) }], expected_account: "1" }), "t moved the recurring task's occurrence with its rule, and t2, to tomorrow (" + JSON.stringify(moves) + ")")) return;
+      // The repeating task's picker: a dimmed Time chip and its rule in the
+      // Repeat chip, whose × keeps the task without the rule on the day the
+      // picker shows: a waiting move's (t), which it replaces.
+      view.cursor.index = view.firstRowStop + 1;
+      var ruleTask = store.model.byId[shell.highlighted(view)[0].entry.id];
+      view.cursor.emitTextKey(view, "t");
+      view.cursor.emitTextKey(view, "d");
+      var rulePicker = view.dateMenuItem;
+      var chipTexts = rulePicker.chips.map(function(chip) { return chip.key + ":" + chip.text + (chip.enabled === false ? " dimmed" : ""); });
+      if (!check(JSON.stringify(chipTexts) === JSON.stringify(["time:" + ruleTask.due.time + " dimmed", "repeat:" + ruleTask.dueString]), "a repeating task's chips: Time dimmed, its rule (" + JSON.stringify(chipTexts) + ")")) return;
+      shell.put("reply-apply.json", JSON.stringify(Object.assign(shell.snapshot(["t1"]), { results: { [ruleTask.id]: "ok" } })));
+      shell.ruleTask = ruleTask;
+      // The Time chip's save refuses a repeating task (a date would drop its rule).
+      if (!check(store.saveTime(ruleTask.id, rulePicker.day, "10:00") === -1 && !store.savingTask(ruleTask.id) && Model.has(store.moves, ruleTask.id), "a time for a repeating task is refused, nothing queued")) return;
+      var repeatChip = shell.findAll(rulePicker.menu.panel, "foamyDatePickerChip")[1];
+      var stop = shell.find(repeatChip, "foamyDatePickerChipRemove");
+      stop.clicked();
+      if (!check(!rulePicker.opened && !Model.has(store.moves, ruleTask.id), "the Repeat chip's × closes the picker and takes the waiting move's place")) return;
       break;
     case 11:
-      if (!check(view.view === "today", "Alt+2 in the list shows Today (" + view.view + ")")) return;
-      view.setView("upcoming");
+      var stopped = JSON.parse(shell.calls("apply")[2].slice("apply ".length));
+      if (!check(JSON.stringify(stopped) === JSON.stringify({ commands: [{ op: "due", id: shell.ruleTask.id, date: Model.addDays(shell.today, 1) + shell.ruleTask.dueDate.slice(10) }], expected_account: "1" }) && !Model.has(store.moveErrors, shell.ruleTask.id), "the × sent the waiting move's day at the task's time, without the rule (" + JSON.stringify(stopped) + ")")) return;
+      // A one-off task's chips: its time, and Repeat. With a move waiting
+      // (to tomorrow), the Time chip's dialog sends tomorrow at the typed
+      // time; while that is on its way the chips wait; then the Repeat
+      // menu's presets are English rules from the new day and time.
+      var tomorrow = Model.addDays(shell.today, 1);
+      store.move("t4", tomorrow);
+      shell.put("reply-apply.json", JSON.stringify(Object.assign(shell.snapshotWith({ t4: { due: Fixtures.due(tomorrow + "T07:00:00", false, "tomorrow 07:00") } }, ["t1"]), { results: { t4: "ok" } })));
+      shell.t4Timed = tomorrow + "T07:00:00";
+      view.openDateMenu("t4", view.band, false);
+      var oneOff = view.dateMenuItem;
+      var oneOffChips = oneOff.chips.map(function(chip) { return chip.key + ":" + chip.text + (chip.removeTooltip ? " ×" : ""); });
+      if (!check(oneOff.day === tomorrow && JSON.stringify(oneOffChips) === JSON.stringify(["time:14:00 ×", "repeat:Repeat"]), "a one-off task's chips: its time, Repeat; the picker on the waiting move's day (" + JSON.stringify([oneOff.day, oneOffChips]) + ")")) return;
+      var timeChip = shell.findAll(oneOff.menu.panel, "foamyDatePickerChip")[0];
+      timeChip.activate();
+      var timeDialog = oneOff._timeDialog;
+      var timeInput = shell.find(timeDialog.panel, "timeInput");
+      if (!check(timeDialog.opened && oneOff.opened && timeInput.inputActiveFocus && timeInput.text === "14:00", "the Time chip opens its dialog over the picker, the time in it")) return;
+      timeInput.text = "25";
+      shell.find(timeDialog.panel, "timeUpdate").clicked();
+      if (!check(timeDialog.opened && shell.find(timeDialog.panel, "timeError").text === "Enter a time as HH:MM.", "a time that isn't one: why, the dialog open")) return;
+      // Tab closes the dialog (it would pass the keys on, behind it).
+      ev.keyClick(Qt.Key_Tab, Qt.NoModifier, -1);
+      if (!check(!timeDialog.opened && oneOff.opened, "Tab closes the time dialog, the picker stays")) return;
+      timeChip.activate();
+      timeInput.text = "7";
+      shell.find(timeDialog.panel, "timeUpdate").clicked();
+      if (!check(!timeDialog.opened && !oneOff.opened && !Model.has(store.moves, "t4"), "Update closes the dialog and the picker, the move in the change")) return;
+      view.openDateMenu("t4", view.band, false);
+      if (!check(oneOff.chips.every(function(chip) { return chip.enabled === false; }), "while the change is on its way, the chips wait")) return;
+      oneOff.close();
+      wait.waitFor(function() { return shell.calls("apply").length >= 4 && !store.savingTask("t4") && store.model.byId.t4.due.time === "07:00"; }, 15000, function(settled) {
+        if (!check(settled, "the time change settled (" + JSON.stringify(store.model.byId.t4.due) + ")")) return;
+        // A date fixed to a time zone: no presets (local words would make
+        // it floating), Custom… only.
+        var timed = store.snapshot;
+        store.snapshot = shell.snapshotWith({ t4: { due: Fixtures.due(tomorrow + "T06:00:00Z") } }, ["t1"]);
+        view.openDateMenu("t4", view.band, false);
+        shell.findAll(oneOff.menu.panel, "foamyDatePickerChip")[1].activate();
+        var repeatMenu = oneOff._repeatMenu;
+        var fixedPresets = repeatMenu.entries.map(function(e) { return e.text; });
+        if (!check(repeatMenu.opened && JSON.stringify(fixedPresets) === JSON.stringify(["Custom…"]), "a fixed-zone date: Custom… only (" + JSON.stringify(fixedPresets) + ")")) return;
+        repeatMenu.close();
+        oneOff.close();
+        store.snapshot = timed;
+        // Todoist refuses the preset: why, on the list's line and under the
+        // task's date; the reply brings the fixture's t4 back for the steps after.
+        shell.put("reply-apply.json", JSON.stringify(Object.assign(shell.snapshot(["t1"]), { results: { t4: { code: "HTTP", error: "Todoist answered HTTP %1.\u001f500" } } })));
+        view.openDateMenu("t4", view.band, false);
+        shell.findAll(oneOff.menu.panel, "foamyDatePickerChip")[1].activate();
+        var presets = repeatMenu.entries.map(function(e) { return e.text; });
+        if (!check(repeatMenu.opened && JSON.stringify(presets) === JSON.stringify(["Every day", "Every week on Thursday", "Every weekday (Mon–Fri)", "Every month on day 19", "Every year on 19 November", "Custom…"]), "the Repeat menu: Todoist's presets for the day, Custom…, no Remove (" + JSON.stringify(presets) + ")")) return;
+        repeatMenu.activate(0);
+        if (!check(!repeatMenu.opened && !oneOff.opened, "a preset closes the menu and the picker")) return;
+        // Alt+2 from the list and from the field: Today.
+        view.setView("inbox");
+        view.cursor.emitTextKey(view, "2", Qt.AltModifier);
+        if (!check(view.view === "today", "Alt+2 in the list shows Today (" + view.view + ")")) return;
+        view.setView("upcoming");
+      });
       break;
     case 12:
+      var chipCalls = shell.calls("apply").slice(3, 5).map(function(call) { return JSON.parse(call.slice("apply ".length)).commands; });
+      if (!check(JSON.stringify(chipCalls) === JSON.stringify([[{ op: "due", id: "t4", date: shell.t4Timed }], [{ op: "update", id: "t4", due_string: "every day at 07:00 starting 19 nov 2026", due_lang: "en" }]]), "the Time dialog sent the waiting move's day at 07:00; Every day an English rule from the new day and time (" + JSON.stringify(chipCalls) + ")")) return;
+      if (!check(store.error === "Todoist answered HTTP 500." && store.moveErrors.t4 === store.error, "a refused chip change: why, on the line and for the task's date (" + JSON.stringify([store.error, store.moveErrors]) + ")")) return;
       // Upcoming, Wednesday 18 November: days to the end of the week, then
       // next week, later in November, December, January 2027.
       if (!check(view.band.meta === "3 tasks in the next 7 days", "the band's meta (" + view.band.meta + ")")) return;

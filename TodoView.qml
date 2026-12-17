@@ -8,6 +8,7 @@ import "kit/FoamyPrefs.js" as Prefs
 import "kit/FoamyText.js" as FoamyText
 import "Preferences.js" as Schema
 import "Model.js" as Model
+import "Edit.js" as Edit
 
 // The panel, in both sizes: the band (the title row; + and Search grow
 // the band's field), the tab row (Small) or the rail (Wide), the list, the
@@ -330,7 +331,7 @@ PanelKeyCatcher {
     if (editingTask !== "")
       closeTask(false)
     taskEditor.closeMenus()
-    dateMenu.close()
+    datePicker.close()
     heroBand.closeMenu()
     if (searching)
       leaveSearch(true, false)
@@ -389,7 +390,7 @@ PanelKeyCatcher {
     if (editingTask !== "")
       closeTask(false)
     taskEditor.closeMenus()
-    dateMenu.close()
+    datePicker.close()
     heroBand.closeMenu()
     if (!searching) {
       // Search takes the field: an add draft in it is kept for when the
@@ -457,42 +458,83 @@ PanelKeyCatcher {
     addField.cursorPosition = text.length
   }
   // ---- moving tasks to another day -----------------------------------------------
-  // The menu of days for a task (a row's date action, or `d` on the cursor
-  // row): Today, Tomorrow, Next week (the start of the locale's next
-  // week), No date. A pick moves it, undoable (TodoStore.move).
+  // The date picker for a task (a row's date action, or `d` on the cursor
+  // row): the quick picks and the month move it, undoable (TodoStore.move);
+  // the field, which starts with Todoist's words for the date, sends new
+  // ones. A repeating task's days move this occurrence. A refused change
+  // shows on the error line.
   property string dateMenuTask: ""
-  readonly property alias dateMenuItem: dateMenu
-  // The menu task's day as it stands (a pending move's), "" for none: its
-  // entry is checked, so the keys start on it.
-  readonly property string dateMenuDay: {
-    var task = store.model.byId[dateMenuTask]
-    if (!task)
-      return "-"
-    return Model.has(store.shownMoves, dateMenuTask) ? store.shownMoves[dateMenuTask] : task.due ? task.due.day : ""
-  }
+  readonly property alias dateMenuItem: datePicker
   function openDateMenu(id, anchor, keyboard) {
     var task = store.model.byId[id]
     if (!task || !store.canMove(id))
       return
-    // A repeating task: why at once, not after a pick.
-    var refusal = store.moveRefusal(id)
-    if (refusal !== "") {
-      store.editRefused(refusal)
-      return
-    }
     const stop = stopOf(id)
     const built = !anchor && stop >= 0 ? taskList.itemAtIndex(stops[stop - firstRowStop]) as TaskRow : null
     const at = anchor || (built ? built.dateAction : null)
     if (!at)
       return
     dateMenuTask = id
-    dateMenu.anchorItem = at
-    dateMenu.open(keyboard)
+    datePicker.anchorItem = at
+    // No words while a move waits: they'd name the old day.
+    datePicker.open(Model.has(store.shownMoves, id) ? "" : Edit.initial(task, "due"))
   }
-  function moveFromMenu(day) {
-    store.move(dateMenuTask, day)
+  // Words from the picker's field: one `update` with Todoist's due string,
+  // as the editor's Date field sends it; its failure goes to the error line.
+  function moveInWords(id, text) {
+    var task = store.model.byId[id]
+    if (!task || !store.canMove(id))
+      return
+    var result = Edit.change(task, "due", text)
+    if (result.error !== "") {
+      store.editRefused(FoamyI18n.t(result.error))
+      return
+    }
+    if (!result.fields)
+      return
+    store.undoMove(id)
+    store.clearMoveError(id)
+    var request = store.saveTask(id, result.fields)
+    if (request >= 0)
+      store.releaseSaves([request])
   }
-  readonly property string nextWeekDay: Model.addDays(Model.weekEndOf(store.today, weekStart), 1)
+  DatePicker {
+    id: datePicker
+    objectName: "dateMenu"
+    // The task's day as it stands (a pending move's), "" for none.
+    day: {
+      var task = root.store.model.byId[root.dateMenuTask]
+      if (!task)
+        return ""
+      return Model.has(root.store.shownMoves, root.dateMenuTask) ? root.store.shownMoves[root.dateMenuTask] : task.due ? task.due.day : ""
+    }
+    readonly property var task: root.store.model.byId[root.dateMenuTask] || null
+    repeating: !!task && !!task.due && task.due.recurring
+    busy: !!task && root.store.savingTask(task.id)
+    fixedZone: !!task && task.dueDate.endsWith("Z")
+    time: task && task.due ? task.due.time : ""
+    rule: task ? task.dueString : ""
+    today: root.store.today
+    weekStart: root.weekStart
+    onAboutToOpen: root.store.holdUndo(root, true)
+    onClosed: root.store.holdUndo(root, false)
+    onChosen: function (day) {
+      root.store.move(root.dateMenuTask, day)
+    }
+    onTextSubmitted: function (text) {
+      root.moveInWords(root.dateMenuTask, text)
+    }
+    // A time set or removed, or a repeating task kept on its date: saved at
+    // once; a refusal is the row's move error.
+    onTimeChosen: function (time) {
+      root.store.saveTime(root.dateMenuTask, datePicker.day, time)
+    }
+    onRepeatStopped: root.store.stopRepeating(root.dateMenuTask, datePicker.day)
+    onRuleChosen: function (rule) {
+      if (task)
+        root.store.saveRule(task.id, rule)
+    }
+  }
   // A row under Today's Overdue heading: its task's own date is past, also
   // while a move shows it with a new day.
   function overdueRow(row) {
@@ -514,42 +556,6 @@ PanelKeyCatcher {
     }).map(function (row) {
       return row.id
     }), store.today)
-  }
-  FoamyMenu {
-    id: dateMenu
-    onAboutToOpen: root.store.holdUndo(root, true)
-    onClosed: root.store.holdUndo(root, false)
-    FoamyMenuItem {
-      objectName: "dateToday"
-      checked: root.dateMenuDay === root.store.today
-      text: FoamyI18n.t("Today")
-      iconName: "calendar"
-      onTriggered: root.moveFromMenu(root.store.today)
-    }
-    FoamyMenuItem {
-      objectName: "dateTomorrow"
-      checked: root.dateMenuDay === Model.addDays(root.store.today, 1)
-      text: FoamyI18n.t("Tomorrow")
-      iconName: "sun"
-      onTriggered: root.moveFromMenu(Model.addDays(root.store.today, 1))
-    }
-    FoamyMenuItem {
-      objectName: "dateNextWeek"
-      checked: root.dateMenuDay === root.nextWeekDay
-      text: FoamyI18n.t("Next week")
-      iconName: "calendar-range"
-      onTriggered: root.moveFromMenu(root.nextWeekDay)
-    }
-    FoamyMenuItem {
-      separator: true
-    }
-    FoamyMenuItem {
-      objectName: "dateNone"
-      checked: root.dateMenuDay === ""
-      text: FoamyI18n.t("No date")
-      iconName: "x"
-      onTriggered: root.moveFromMenu("")
-    }
   }
   // The task row under the cursor (the Week view's card), or null.
   function cursorRow() {
@@ -761,7 +767,7 @@ PanelKeyCatcher {
         kind: "project",
         value: project.id,
         text: project.name,
-        iconName: "hash",
+        iconName: project.icon,
         role: project.role,
         depth: project.depth,
         count: project.count
@@ -913,7 +919,7 @@ PanelKeyCatcher {
       return
     }
     leaveField()
-    dateMenu.close()
+    datePicker.close()
     heroBand.closeMenu()
     editingTask = id
     Qt.callLater(function () {
@@ -1034,7 +1040,7 @@ PanelKeyCatcher {
     // Both the visible field and the draft parked by Search belong to this account.
     function onGenerationChanged() {
       root.dateMenuTask = ""
-      dateMenu.close()
+      datePicker.close()
       root.editingTask = ""
       root.clearSelection()
       if (root.view === "project") {
@@ -1389,8 +1395,12 @@ PanelKeyCatcher {
   // the editor's field that had the keys.
   function closed() {
     taskEditor.commit()
-    dateMenu.close()
+    datePicker.close()
     taskEditor.menu.close()
+    // The date pickers hang past the card in the panel's window: they
+    // don't fade with it.
+    taskEditor.datePicker.close()
+    taskEditor.deadlineDatePicker.close()
     store.flushCompletions()
     // Park the current draft on close. Search holds it separately from the query.
     store.addDraft = !canEditField ? "" : searching ? searchDraft : fieldOpen ? addField.text : ""
@@ -1435,7 +1445,7 @@ PanelKeyCatcher {
       Qt.callLater(settingsView.focusBack)
     }
   }
-  blocked: editingSettings || pageShown || heroBand.menuOpen || dateMenu.opened || fieldFocused || taskEditor.activeFocus || taskEditor.menuOpen || overviewPane.activeFocus
+  blocked: editingSettings || pageShown || heroBand.menuOpen || datePicker.opened || fieldFocused || taskEditor.activeFocus || taskEditor.menuOpen || overviewPane.activeFocus
   // A minute tick for "Updated …" while the popup is open.
   FoamyWallClock {
     id: clock
@@ -2150,7 +2160,7 @@ PanelKeyCatcher {
           onHovered: if (!root.fieldFocused && root.stopOfRow[index] >= 0)
             viewCursor.hover(root.stopOfRow[index])
           undoable: modelData.kind === "task" && (modelData.struck || Model.has(root.store.moves, modelData.id))
-          showActions: hasCursor && modelData.kind === "task" && !modelData.recurring && !modelData.unconfirmed && !modelData.struck && !Model.has(root.store.shownMoves, modelData.id) && !root.fieldFocused
+          showActions: hasCursor && modelData.kind === "task" && !modelData.unconfirmed && !modelData.struck && !Model.has(root.store.shownMoves, modelData.id) && !root.fieldFocused
           onTomorrowRequested: {
             root.leaveField()
             root.store.moveToTomorrow(modelData.id)
@@ -2406,7 +2416,7 @@ PanelKeyCatcher {
               anchors.verticalCenter: parent.verticalCenter
               width: FoamyStyle.iconSize
               height: width
-              name: "hash"
+              name: suggestionRow.modelData.icon || "hash"
               color: railColors.of(suggestionRow.modelData.role, FoamyPalette.raisedMenuFill)
             }
             // The name, its matched part DemiBold (plain text runs, no markup).
@@ -2626,14 +2636,15 @@ PanelKeyCatcher {
         text: FoamyI18n.t("Edit")
       }
     ]
-    if (!undoes && store.canMove(row.id) && store.moveRefusal(row.id) === "")
-      hints.push({
-        key: "t",
-        text: FoamyI18n.t("Tomorrow")
-      }, {
-        key: "d",
-        text: FoamyI18n.t("Date")
-      })
+    if (undoes || !store.canMove(row.id))
+      return hints
+    hints.push({
+      key: "t",
+      text: FoamyI18n.t("Tomorrow")
+    }, {
+      key: "d",
+      text: FoamyI18n.t("Date")
+    })
     return hints
   }
   // While adding, the keys and what they do; else where the tasks come

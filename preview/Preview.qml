@@ -13,7 +13,7 @@ Item {
   id: preview
   required property QtObject bar
   required property Item anchorItem
-  property var previewStates: ["today", "add-empty", "add-open", "add-error", "add-error-refused", "suggest-projects", "suggest-labels", "suggest-sections", "suggest-people", "footer-error", "inbox", "upcoming", "search", "search-none", "completed", "row-cursor", "row-moved", "date-menu", "editor", "editor-date-open", "editor-error", "editor-section-cursor", "editor-place-menu", "editor-completed", "wide", "wide-add-open", "wide-suggest", "wide-inbox", "wide-project", "wide-upcoming", "wide-search", "wide-crowded", "wide-rail", "wide-long-label", "wide-today-done", "wide-inbox-empty", "wide-task", "wide-task-place-error", "wide-task-completed", "wide-task-sent", "wide-task-unconfirmed", "wide-task-long-place", "wide-long-heading", "wide-week", "wide-week-pane", "wide-week-unconfirmed", "wide-settings", "truncated", "unconfirmed", "error", "empty", "loading", "signed-out", "settings", "settings-open-command", "settings-sign-out", "settings-signed-out"]
+  property var previewStates: ["today", "add-empty", "add-open", "add-error", "add-error-refused", "suggest-projects", "suggest-labels", "suggest-sections", "suggest-people", "footer-error", "inbox", "upcoming", "search", "search-none", "completed", "row-cursor", "row-moved", "date-menu", "editor", "editor-date-open", "editor-date-picker", "editor-deadline-picker", "editor-error", "editor-section-cursor", "editor-place-menu", "editor-completed", "wide", "wide-add-open", "wide-suggest", "wide-inbox", "wide-project", "wide-upcoming", "wide-search", "wide-crowded", "wide-rail", "wide-long-label", "wide-today-done", "wide-inbox-empty", "wide-task", "wide-task-date-picker", "wide-task-place-error", "wide-task-completed", "wide-task-sent", "wide-task-unconfirmed", "wide-task-long-place", "wide-long-heading", "wide-week", "wide-week-pane", "wide-week-unconfirmed", "wide-settings", "truncated", "unconfirmed", "error", "empty", "loading", "signed-out", "settings", "settings-open-command", "settings-sign-out", "settings-signed-out"]
   property string previewState: "today"
   readonly property bool wide: previewState.indexOf("wide") === 0
   readonly property var popup: previewPopup
@@ -216,7 +216,7 @@ Item {
       Qt.callLater(function () {
         view.openTask("t4", false)
       })
-    if (previewState === "editor" || previewState === "editor-error" || previewState === "editor-date-open" || previewState === "editor-section-cursor" || previewState === "editor-place-menu")
+    if (previewState === "editor" || previewState === "editor-error" || previewState === "editor-date-open" || previewState === "editor-date-picker" || previewState === "editor-deadline-picker" || previewState === "editor-section-cursor" || previewState === "editor-place-menu")
       Qt.callLater(function () {
         view.openTask("t4", false)
         if (previewState === "editor-error")
@@ -227,6 +227,14 @@ Item {
           Qt.callLater(function () {
             view.editor.openField("due")
           })
+        if (previewState === "editor-date-picker")
+          Qt.callLater(function () {
+            view.editor.openDateMenu(false)
+          })
+        if (previewState === "editor-deadline-picker")
+          Qt.callLater(function () {
+            view.editor.openDeadlinePicker()
+          })
         if (previewState === "editor-section-cursor")
           Qt.callLater(function () {
             view.editor.closeField("deadline", true)
@@ -236,11 +244,16 @@ Item {
             view.editor.openPlaceMenu(false)
           })
       })
-    // Wide: a task in the pane (the full width), also with a move Todoist
-    // refused under the pane's header; the Week view (always full).
-    if (previewState === "wide-task" || previewState === "wide-task-place-error")
+    // Wide: a task in the pane (the full width), also with its date picker
+    // open or a move Todoist refused under the pane's header; the Week view
+    // (always full).
+    if (previewState === "wide-task" || previewState === "wide-task-date-picker" || previewState === "wide-task-place-error")
       Qt.callLater(function () {
         view.goTo(view.firstRowStop)
+        if (previewState === "wide-task-date-picker")
+          Qt.callLater(function () {
+            view.editor.openDateMenu(false)
+          })
         if (previewState === "wide-task-place-error")
           Qt.callLater(function () {
             view.editor.setError("place", FoamyI18n.t("Todoist answered HTTP %1.", ["500"]))

@@ -8,3 +8,4 @@ TaskEditor 1.0 TaskEditor.qml
 WeekView 1.0 WeekView.qml
 KeyCap 1.0 KeyCap.qml
 Overview 1.0 Overview.qml
+DatePicker 1.0 DatePicker.qml

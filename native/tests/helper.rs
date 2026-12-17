@@ -631,6 +631,75 @@ fn apply_sends_one_request_and_reports_each_change() {
 }
 
 #[test]
+fn a_moved_occurrence_keeps_its_rule_across_runs() {
+    let home = Home::signed_in("rule");
+    let mut sync = full_sync();
+    let repeating = |id: &str, rule: String| {
+        let mut item = task(id, id);
+        item["due"] = json!({"date": "2026-12-14T09:00:00", "is_recurring": true, "string": rule, "lang": "en"});
+        item
+    };
+    sync["items"] = json!([
+        repeating("T1", "every monday at 9".into()),
+        // Too long to keep whole: the panel gets it cut, the cache no rule.
+        repeating("T2", format!("every monday {}", "x".repeat(200))),
+        task("T3", "three")
+    ]);
+    let server = Server::start(vec![ok(sync)], TOKEN);
+    let (reply, _) = home.run("sync", "", &server.base);
+    assert!(
+        reply["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|task| task["due"].get("rule").is_none() && task["due"].get("lang").is_none()),
+        "the panel never gets the rule or its language: {reply}"
+    );
+    // The next run reads the cache: the kept rule and language go with T1's
+    // move; T2's cut rule never does, its move alone is refused, and T3's
+    // completion still goes.
+    let (base, thread) = apply_server(|_| json!("ok"), json!([]));
+    let input = json!({"expected_account":"1","commands": [
+        {"op": "due", "id": "T1", "date": "2026-12-15T09:00:00", "keep_rule": true},
+        {"op": "due", "id": "T2", "date": "2026-12-15T09:00:00", "keep_rule": true},
+        {"op": "close", "id": "T3"}
+    ]});
+    let (reply, _) = home.run("apply", &input.to_string(), &base);
+    let request = thread.join().unwrap();
+    assert_eq!(reply["results"]["T1"], "ok", "{reply}");
+    assert_eq!(reply["results"]["T3"], "ok", "{reply}");
+    assert_eq!(
+        reply["results"]["T2"]["code"], "INVALID_ARGUMENT",
+        "{reply}"
+    );
+    let sent: Vec<Value> = decoded_commands(&request)
+        .into_iter()
+        .map(|command| json!([command["type"], command["args"]]))
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            json!(["item_update", {"id": "T1", "due": {"date": "2026-12-15T09:00:00", "string": "every monday at 9", "is_recurring": true, "lang": "en"}}]),
+            json!(["item_close", {"id": "T3"}])
+        ]
+    );
+    // T2's move alone: refused, nothing sent (no server), the cache as it
+    // was and the reply stale, so the panel keeps its own list.
+    let cached = fs::read(home.cache()).unwrap();
+    let input = json!({"expected_account":"1","commands": [
+        {"op": "due", "id": "T2", "date": "2026-12-15T09:00:00", "keep_rule": true}
+    ]});
+    let (reply, _) = home.run("apply", &input.to_string(), &closed());
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["stale"], true, "{reply}");
+    assert_eq!(
+        reply["results"]["T2"]["code"], "INVALID_ARGUMENT",
+        "{reply}"
+    );
+    assert_eq!(fs::read(home.cache()).unwrap(), cached, "the cache changed");
+}
+
+#[test]
 fn a_moved_fixed_zone_task_keeps_its_zone() {
     let home = Home::signed_in("zone");
     let mut sync = full_sync();
